@@ -1,0 +1,39 @@
+{
+  "name": "@pa-remote/dsh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (TS Cordis shell + Go pion/webrtc sidecar).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "main": "./src/dsh/plugin.ts",
+  "exports": {
+    ".": "./src/dsh/plugin.ts",
+    "./core": "./src/core/index.ts"
+  },
+  "bin": {
+    "pa-remote-pair": "./bin/pa-remote-pair.ts"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "build:sidecar": "cd sidecar && CGO_ENABLED=0 go build -o ../bin/pa-remote-sidecar ./cmd/pa-remote-sidecar",
+    "test:sidecar": "cd sidecar && CGO_ENABLED=0 go test -v ./...",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "pair": "node bin/pa-remote-pair.ts"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/schemastery": "~3.19.0"
+  }
+}

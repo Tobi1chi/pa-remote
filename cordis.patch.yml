@@ -1,0 +1,7 @@
+- insert:
+    - id: pa-remote
+      name: './src/dsh/plugin.ts'
+      config:
+        dataDir: !!js process.env.PA_DATA_DIR
+        relayUrl: !!js process.env.PA_REMOTE_RELAY_URL || undefined
+        lanListen: !!js process.env.PA_REMOTE_LAN_LISTEN || ':8790'

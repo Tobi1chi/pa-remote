@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "settings": {
+    "global_fact_char_limit": 4000
+  },
+  "facts": [
+    {
+      "id": "GT-01",
+      "scope": [
+        "global"
+      ],
+      "text": "pa-remote 专职 DSH 远程接入、端到端加密、多路复用与媒体桥接，彻底移除 Tailscale 依赖。",
+      "constraint": "不重写对话、审批、记忆或浏览器业务逻辑，统一收口为三级自适应链路（LAN 直连 → WebRTC ICE P2P → 零知识中继兜底），上游复用 pa-imgateway-app、pa-browser、pa-voice 与聚合读服务。",
+      "source": "../pa-mobile/.arch/ground_truth.md",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-02",
+      "scope": [
+        "edge_sidecar",
+        "relay_bootstrap"
+      ],
+      "text": "云端引导与中继层满足内容级零知识（Zero-Knowledge），不持有主机私钥或业务令牌。",
+      "constraint": "焊死四道安全锁：1) 配对二维码钉扎主机静态公钥；2) 控制面全程 Noise_IK_25519_ChaChaPoly_SHA256 双向认证加密；3) WebRTC SDP 指纹与 ICE 候选封装在 Noise 密文信道内交换以杜绝 MITM；4) 客户端界面全本地打包，云端仅见匿名 roomId 哈希与密文。",
+      "source": "../pa-mobile/.arch/ground_truth.md#GT-02",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-03",
+      "scope": [
+        "edge_sidecar",
+        "dsh_plugin"
+      ],
+      "text": "主机端采用 TypeScript Cordis 插件外壳 + 纯 Go (pion/webrtc v4) 单二进制 sidecar 架构。",
+      "constraint": "sidecar 以 CGO_ENABLED=0 构建，绝不监听公网裸端口，仅经 0600 权限 Unix Domain Socket + 一次性启动令牌与 DSH 插件通信；Linux 下通过 Pdeathsig 与 stdin EOF 双保险防止孤儿进程。",
+      "source": "",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-04",
+      "scope": [
+        "dsh_plugin",
+        "control_proxy"
+      ],
+      "text": "统一设备配对身份并拆分常驻冷控制面与按需热媒体面。",
+      "constraint": "继承 pa-mobile GT-02 同一设备配对身份，设备吊销或 4401 失效时同步踢断控制面、浏览器租约及通话媒体轨；后台保活只挂低功耗冷控制面，通话与浏览器观看按需建立 WebRTC PeerConnection 并在退出后立即释放。",
+      "source": "../pa-mobile/.arch/ground_truth.md#GT-02",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-05",
+      "scope": [
+        "relay_bootstrap"
+      ],
+      "text": "云端引导层默认采用零运维 Cloudflare 技术栈，并保持极简可插拔协议以随时切回 VPS 自托管。",
+      "constraint": "抽象为 2 个标准接口（WSS 匿名房间密文转发 + HTTPS 短时 TURN 凭证签发）；默认用 Cloudflare Workers（Durable Objects + WebSocket Hibernation + 自定义域名）配 Cloudflare Realtime TURN（1 TB/月免费），严禁 DO 直接转发音视频/浏览器视频流；预留同协议 Go 单二进制 pa-remote-relay（内嵌 pion/turn）备选。",
+      "source": "",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-06",
+      "scope": [
+        "browser_bridge"
+      ],
+      "text": "浏览器远程通道必须强制执行设备、任务、窗口级只读与接管租约隔离。",
+      "constraint": "对齐 pa-mobile GT-04：默认服务端丢弃移动端全部输入帧；仅在 pa-browser 停稳于步骤边界并授予租约后经 DataChannel 放行触摸/键入/验证码；ICE 或传输断线瞬间主动回调撤销写权；短期走 DataChannel 复用只读 RFB 验收，终期托管独立 ffmpeg（无 CGO，x11grab → H.264 zerolatency）推 WebRTC VideoTrack。",
+      "source": "../pa-mobile/.arch/ground_truth.md#GT-04",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-07",
+      "scope": [
+        "voice_bridge"
+      ],
+      "text": "实时通话摆脱 WebView 与裸 PCM WebSocket，改由 WebRTC Opus 承载音频带宽并预留视频轨。",
+      "constraint": "实现 pa-voice 的 AudioTransport 契约（transport-webrtc），移动端走 Opus 24-32 kbps AudioTrack（自带原生 AEC/降噪/抗丢包），保持全双工打断手感并支持 resumeToken 断线续接；同一 PeerConnection 预留 VideoTrack 供后续实时视频通话复用。",
+      "source": "../pa-voice/packages/transport-ws/src/protocol.ts",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-08",
+      "scope": [
+        "control_proxy",
+        "dsh_plugin"
+      ],
+      "text": "配对网关提供 /pa-app/mobile/dashboard 并按 X-PA-Remote-Device 与 app.sqlite token 校验设备，复用宿主任务、活动、感知和浏览器状态。端到端测试验证设备错配和吊销后的 401。",
+      "constraint": "宿主仍持有业务状态，配对网关只转接有权限的读接口。Noise 加密的 device.revoked 让手机 4401 清除状态，边缘同时撤回媒体和浏览器租约。",
+      "source": "test/plugin.test.ts",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-09",
+      "scope": [
+        "control_proxy",
+        "dsh_plugin"
+      ],
+      "text": "配对网关转发移动记忆、个人资料、感知采样。WebRTC 来电 SDP 的加密信令带宿主短时票据。",
+      "constraint": "业务读写由 pa-mem 和 pa-ui 处理。手机四类感知采样经 pa-sense SourceSink，边缘校验并清理字段。",
+      "source": "src/core/http.ts",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-10",
+      "scope": [
+        "browser_bridge",
+        "dsh_plugin"
+      ],
+      "text": "宿主用 Noise 会话和窗口匹配的边缘写租约管理移动接管。真实 Go sidecar 与 pa-ui 隔离联调通过浏览器 WebRTC 关闭、冷 Noise 断线、sidecar 重启及长于 15 秒的接管。",
+      "constraint": "手机接管经配对鉴权和步骤边界确认。写租约用同一 Noise 会话的浏览器窗口校验，关闭后拒绝迟到授权。宿主在新接管前主动对账，持有期间定期对账；恢复任务前按接管令牌撤回写权。",
+      "source": "sidecar/internal/edge/edge_test.go",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-11",
+      "scope": [
+        "browser_bridge",
+        "voice_bridge"
+      ],
+      "text": "7800 XT 部署版 sidecar 使用配套 FFmpeg，从 :97 抓取视频。生产只读 WebRTC 探针收到 32 个帧结束标记并完成 H.264 解码。宿主上的 Opus 编解码通过。",
+      "constraint": "sidecar 从其二进制目录优先查找 FFmpeg。浏览器画面依赖 x11grab 和 libx264，通话 PCM 桥依赖 libopus。",
+      "source": "src/core/service.ts",
+      "date": "2026-12-10",
+      "supersedes": [],
+      "detail": ""
+    }
+  ],
+  "graveyard": [
+    {
+      "id": "GY-01",
+      "node": "edge_sidecar",
+      "scheme": "Tailscale VPN 私网组网 + tailscale serve",
+      "reason": "占用手机系统 VPN 槽位，与国内移动代理工具冲突，且强迫用户额外安装维护 Tailscale 客户端，并导致 8765/8787/6087 三个入口割裂。",
+      "date": "2026-12-10",
+      "detail": ""
+    },
+    {
+      "id": "GY-02",
+      "node": "edge_sidecar",
+      "scheme": "纯 Node.js WebRTC C++ addon 或 Go CGO 绑定 FFmpeg",
+      "reason": "跨 Linux 发行版与架构编译维护成本高，C++ addon 崩溃会直接拖死整个 DSH 宿主进程；改用纯 Go (CGO_ENABLED=0) pion/webrtc sidecar + 独立受控 ffmpeg 子进程。",
+      "date": "2026-12-10",
+      "detail": ""
+    },
+    {
+      "id": "GY-03",
+      "node": "voice_bridge",
+      "scheme": "沿用 TCP/WebSocket 隧道透明转发裸 PCM 与 noVNC",
+      "reason": "双向裸 PCM 占用 ~500-768 kbps 且受 TCP 队头阻塞（HoL）影响，弱网下破坏全双工抢话打断；noVNC 在蜂窝网下高带宽低帧率且触控体验差。",
+      "date": "2026-12-10",
+      "detail": ""
+    },
+    {
+      "id": "GY-04",
+      "node": "relay_bootstrap",
+      "scheme": "经 Cloudflare Worker 明文转发 SDP 或托管客户端 Web UI",
+      "reason": "被攻破的 Worker 可篡改明文 SDP 的 DTLS 指纹实施中间人攻击（MITM），或通过下发恶意 JS 窃取用户输入与麦克风，破坏零知识信任边界。",
+      "date": "2026-12-10",
+      "detail": ""
+    }
+  ],
+  "open_items": [
+    {
+      "id": "OI-01",
+      "scope": [
+        "voice_bridge"
+      ],
+      "question": "pa-voice 音频桥接的零 CGO 落地方案：是在 pa-voice 新增原生 Opus 帧透传，还是在 Go sidecar 采用纯 Go Opus 编解码/轻量管线对接现有 PCM 接口？",
+      "kind": "research",
+      "owner": "agent",
+      "blocking": false,
+      "status": "open",
+      "resolution": "",
+      "created": "2026-12-10",
+      "resolved_at": ""
+    },
+    {
+      "id": "OI-02",
+      "scope": [
+        "relay_bootstrap",
+        "edge_sidecar"
+      ],
+      "question": "准备 Cloudflare Workers 自定义域名并真机实测国内三大运营商 4G/5G 蜂窝网到家宽主机的 ICE P2P 打洞成功率，以及对称 NAT 走 Cloudflare Realtime TURN 兜底的实际延迟与全双工打断手感。",
+      "kind": "device_test",
+      "owner": "user",
+      "blocking": false,
+      "status": "open",
+      "resolution": "",
+      "created": "2026-12-10",
+      "resolved_at": ""
+    },
+    {
+      "id": "OI-03",
+      "scope": [
+        "dsh_plugin",
+        "control_proxy"
+      ],
+      "question": "敲定 pa-remote://pair 二维码载荷规范（主机静态公钥指纹、一次性配对码、LAN 候选、云端引导地址）以及与 pa-imgateway-app 现有 pa-app-pair / 设备吊销表的共享边界。",
+      "kind": "decision",
+      "owner": "user",
+      "blocking": false,
+      "status": "open",
+      "resolution": "",
+      "created": "2026-12-10",
+      "resolved_at": ""
+    },
+    {
+      "id": "OI-04",
+      "scope": [
+        "browser_bridge"
+      ],
+      "question": "调研 pa-browser 多任务并行窗口在 Xvfb 下的单窗口隔离抓取路径（X11 单窗口 capture vs CDP screencast → H.264），确保多任务不串画面、不串焦点。",
+      "kind": "research",
+      "owner": "agent",
+      "blocking": false,
+      "status": "open",
+      "resolution": "",
+      "created": "2026-12-10",
+      "resolved_at": ""
+    },
+    {
+      "id": "OI-05",
+      "scope": [
+        "relay_bootstrap"
+      ],
+      "question": "设计云端 Worker 的防蹭防刷限流凭证（基于匿名 roomId 的轻量访问令牌或 HMAC 签名），确保既防匿名白嫖 1 TB TURN 额度，又与主机 E2EE 业务密钥完全隔离。",
+      "kind": "research",
+      "owner": "agent",
+      "blocking": false,
+      "status": "open",
+      "resolution": "",
+      "created": "2026-12-10",
+      "resolved_at": ""
+    }
+  ],
+  "legacy": []
+}

@@ -1,0 +1,2158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__ARCH_TITLE__ · arch-grower</title>
+<!--
+  arch-grower multi-topology dashboard template, rendered by `arch_cli.py export-ui`,
+  which fills in the page title and the embedded JSON payload. Single file, no
+  network access. All node text is inserted with textContent, never as HTML.
+-->
+<style>
+  :root {
+    --bg: #f4efe4;
+    --dot: #d6ccb9;
+    --surface: #fffdf8;
+    --ink: #1f1d1a;
+    --shadow: #1f1d1a;
+    --muted: #6f685c;
+    --line: #2b2824;
+    --accent: #7c6cf0;
+    --feedback: #1d8f84;
+    --amber: #f6cf5a;
+    --amber-soft: #fff3cc;
+    --amber-stripe: #fbe19a;
+    --amber-line: #d39b1f;
+    --fog: #dcd6ee;
+    --fog-stripe: #eeebf7;
+    --fog-line: #9b90c8;
+    --coral: #ef7d6d;
+    --tag-ink: #1f1d1a;
+    --font: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1b1916; --dot: #38342d; --surface: #2a2722; --ink: #efe8da; --shadow: #000;
+      --muted: #a69e8e; --line: #d8d0c0; --feedback: #45c7ba;
+      --amber-soft: #4a3d1c; --amber-stripe: #5c4b1f; --amber-line: #e0b043;
+      --fog: #3b374a; --fog-stripe: #312e3d; --fog-line: #8f85bd;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #1b1916; --dot: #38342d; --surface: #2a2722; --ink: #efe8da; --shadow: #000;
+    --muted: #a69e8e; --line: #d8d0c0; --feedback: #45c7ba;
+    --amber-soft: #4a3d1c; --amber-stripe: #5c4b1f; --amber-line: #e0b043;
+    --fog: #3b374a; --fog-stripe: #312e3d; --fog-line: #8f85bd;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--ink); font-family: var(--font);
+    overflow: hidden; -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font-family: inherit; }
+
+  /* ---------- canvas ---------- */
+  #viewport {
+    position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none;
+    background-image: radial-gradient(circle, var(--dot) 1.2px, transparent 1.7px);
+    background-size: 22px 22px;
+    user-select: none;
+  }
+  #viewport.dragging { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  #chips { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+  .group {
+    position: absolute; border: 2px dashed var(--g); background: var(--gfill);
+    border-radius: 18px; pointer-events: none; transition: opacity .2s;
+  }
+  .group-label {
+    position: absolute; left: 20px; bottom: -13px; white-space: nowrap;
+    font: 700 10.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+    padding: 6px 9px; border: 1.8px solid var(--ink); border-radius: 6px;
+    background: var(--gtag); color: var(--tag-ink); box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .guide-ring {
+    fill: none; stroke: var(--dot); stroke-width: 2; stroke-dasharray: 7 7; opacity: .7;
+  }
+
+  .node {
+    position: absolute; display: flex; align-items: center; gap: 10px; padding: 0 16px;
+    height: 50px; background: var(--surface); color: var(--ink);
+    border: 2.5px solid var(--ink); border-radius: 11px; box-shadow: 4px 4px 0 var(--shadow);
+    font-size: 15px; font-weight: 650; cursor: pointer; user-select: none;
+    transition: transform .12s ease, box-shadow .12s ease, opacity .2s ease;
+  }
+  .node:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--shadow); }
+  .node:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  .node.selected {
+    transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--shadow);
+    outline: 3px solid var(--accent); outline-offset: 4px;
+  }
+  .node .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .node .dot {
+    flex: none; width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid var(--ink); background: var(--c);
+  }
+  .qicon {
+    flex: none; width: 21px; height: 21px; border-radius: 50%; border: 2px solid var(--ink);
+    display: grid; place-items: center; font: 800 12px/1 var(--mono);
+    background: var(--amber); color: #1f1d1a;
+  }
+  .node.hole {
+    border-style: dashed;
+    background: repeating-linear-gradient(135deg, var(--amber-stripe) 0 7px, var(--amber-soft) 7px 14px);
+  }
+  .node.fog {
+    border-style: dashed; color: var(--muted); box-shadow: 3px 3px 0 var(--shadow);
+    background: repeating-linear-gradient(135deg, var(--fog) 0 7px, var(--fog-stripe) 7px 14px);
+  }
+  .node.fog .qicon { background: var(--fog); color: var(--ink); }
+  .node.seed {
+    height: 54px; font-size: 17px; font-weight: 800; background: var(--amber); color: #1f1d1a;
+  }
+  .node.seed .dot { background: #fff; border-color: #1f1d1a; }
+  .node.boundary {
+    height: 44px; font-size: 13px; border-style: dashed; border-radius: 999px;
+    background: var(--bg); color: var(--muted); box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .node.hub {
+    height: 56px; font-size: 16px; border-width: 3px; border-radius: 16px;
+  }
+  .node.super { box-shadow: 4px 4px 0 var(--shadow), 8px 8px 0 -2px var(--surface), 8px 8px 0 0 var(--ink); }
+  .node.super .qicon { background: var(--accent); color: #fff; }
+  .thumb { flex: none; overflow: visible; }
+  .thumb .tl { fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linecap: round; }
+  .thumb .td { stroke: var(--ink); stroke-width: 1.3; }
+  .node.super.unready { border-style: dashed; }
+  .node.dim, .group.dim { opacity: .34; }
+  .node.match { outline: 3px dashed var(--accent); outline-offset: 4px; }
+  .hide-fog .node.fog, .hide-fog .edge.foglink { display: none; }
+
+  .tag {
+    position: absolute; top: -11px; left: 10px; max-width: calc(100% - 14px);
+    font: 700 9.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    padding: 4px 6px; border: 1.6px solid var(--ink); border-radius: 5px;
+    background: var(--t); color: var(--tag-ink); box-shadow: 1.5px 1.5px 0 var(--shadow);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tag.static { position: static; display: inline-block; max-width: 100%; }
+  .next-pill {
+    position: absolute; right: -8px; bottom: -12px; white-space: nowrap;
+    font: 800 10px/1 var(--font); padding: 4px 7px; color: #1f1d1a; background: var(--amber);
+    border: 1.6px solid var(--ink); border-radius: 999px; box-shadow: 1.5px 1.5px 0 var(--shadow);
+  }
+  .impl-pill {
+    position: absolute; left: 10px; bottom: -11px; white-space: nowrap;
+    font: 700 9.5px/1 var(--mono); padding: 3px 6px; color: #1f1d1a; background: #e9e4da;
+    border: 1.6px solid var(--ink); border-radius: 999px; box-shadow: 1.5px 1.5px 0 var(--shadow);
+  }
+  .impl-pill.building { background: #f8d877; }
+  .impl-pill.built { background: #a8e2c0; }
+
+  .edge { fill: none; stroke: var(--line); stroke-width: 2; transition: opacity .2s; }
+  .edge.skeleton { stroke-width: 2.8; }
+  .edge.feedback { stroke: var(--feedback); stroke-dasharray: 8 5; stroke-width: 2.3; }
+  .edge.bidir { stroke-width: 2.3; }
+  .edge.pending { stroke: var(--amber-line); stroke-dasharray: 6 5; stroke-width: 2.2; }
+  .edge.foglink { stroke: var(--fog-line); stroke-dasharray: 5 5; stroke-width: 2; }
+  .edge.boundarylink { stroke: var(--muted); stroke-dasharray: 4 4; stroke-width: 1.8; }
+  .edge.dep { stroke: var(--muted); stroke-dasharray: 3 4; stroke-width: 1.4; opacity: .45; }
+  .edge.hot { stroke: var(--accent); stroke-width: 3.1; stroke-dasharray: none; }
+  .edge.dim, .edot.dim { opacity: .2; }
+  .edot { fill: var(--coral); stroke: var(--line); stroke-width: 1.5; }
+  .edot.feedback { fill: var(--feedback); }
+  .arrow { fill: var(--line); }
+  .arrow.pending { fill: var(--amber-line); }
+  .arrow.feedback { fill: var(--feedback); }
+  .arrow.hot { fill: var(--accent); }
+
+  .chip {
+    position: absolute; transform: translate(-50%, -50%); text-align: center; width: max-content;
+    font: 600 10.5px/1.3 var(--font); padding: 3px 6px; color: var(--ink);
+    background: var(--surface); border: 1.6px solid var(--ink); border-radius: 6px;
+    box-shadow: 2px 2px 0 var(--shadow); overflow: hidden; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+  .chip.hot { border-color: var(--accent); }
+  .chip.feedback { border-color: var(--feedback); }
+
+  /* ---------- HUD ---------- */
+  .hud { position: fixed; z-index: 10; }
+  .titlepill {
+    top: 16px; left: 16px; display: flex; align-items: center; gap: 10px;
+    max-width: calc(100vw - 680px); min-width: 0; padding: 5px 18px 5px 5px;
+    background: var(--surface); border: 2.5px solid var(--ink); border-radius: 999px;
+    box-shadow: 4px 4px 0 var(--shadow);
+  }
+  .titlepill .num {
+    flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--accent); color: #fff; border: 2px solid var(--ink); font: 800 13px/1 var(--mono);
+  }
+  .titlepill .t { font-size: 17px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badges { top: 74px; left: 16px; display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100vw - 400px); align-items: center; }
+  .badge {
+    font: 700 11px/1.2 var(--mono); padding: 6px 10px; color: #1f1d1a; cursor: default;
+    border: 2px solid var(--ink); border-radius: 8px; box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .badge.ok { background: #a8e2c0; }
+  .badge.warn { background: #ffbcb0; }
+  .badge.info { background: #b9cdfd; }
+  .badge.crumb { background: var(--surface); color: var(--ink); cursor: pointer; }
+  .badge.crumb:hover { transform: translate(-1px, -1px); }
+  .badge.next { background: var(--amber); cursor: pointer; }
+  .toolbar { top: 16px; right: 16px; display: flex; gap: 8px; align-items: center; }
+  .btn, .sel {
+    height: 36px; min-width: 36px; padding: 0 11px; cursor: pointer; white-space: nowrap;
+    font-size: 13px; font-weight: 700; color: var(--ink); background: var(--surface);
+    border: 2px solid var(--ink); border-radius: 9px; box-shadow: 3px 3px 0 var(--shadow);
+  }
+  .btn:hover, .sel:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--shadow); }
+  .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+  .btn:focus-visible, .sel:focus-visible, .search input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .btn[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+  .btn.small { height: 28px; font-size: 12px; padding: 0 9px; box-shadow: 2px 2px 0 var(--shadow); }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .search {
+    position: relative; display: flex; align-items: center; height: 36px; width: 195px;
+    background: var(--surface); border: 2px solid var(--ink); border-radius: 9px; box-shadow: 3px 3px 0 var(--shadow);
+  }
+  .search input {
+    flex: 1; min-width: 0; height: 100%; padding: 0 8px 0 10px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--ink); font-size: 13px;
+  }
+  .search input::placeholder { color: var(--muted); }
+  .search .count, .search kbd {
+    flex: none; margin-right: 7px; font: 700 11px var(--mono); color: var(--muted);
+  }
+  .search kbd { padding: 1px 6px; border: 1.5px solid var(--muted); border-radius: 5px; }
+  .zoombar { bottom: 16px; left: 16px; display: flex; align-items: center; gap: 6px; }
+  .zoombar .pct { font: 700 12px var(--mono); min-width: 48px; text-align: center; }
+  .zoombar .hint { margin-left: 8px; font-size: 12px; color: var(--muted); }
+
+  /* ---------- panel ---------- */
+  #panel {
+    position: fixed; z-index: 9; top: 68px; right: 16px; bottom: 16px; width: 340px;
+    overflow: auto; padding: 18px; background: var(--surface);
+    border: 2.5px solid var(--ink); border-radius: 16px; box-shadow: 5px 5px 0 var(--shadow);
+  }
+  #panel.hidden { display: none; }
+  .p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .p-kicker { font: 800 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .p-title { margin: 10px 0 2px; font-size: 20px; font-weight: 800; line-height: 1.3; word-break: break-word; }
+  .p-id { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--muted); word-break: break-all; }
+  .sec { margin-top: 18px; }
+  .sec h4 {
+    margin: 0 0 8px; font: 800 11px var(--mono); letter-spacing: .08em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .box {
+    padding: 10px 12px; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+    background: var(--bg); border: 2px solid var(--ink); border-radius: 10px;
+  }
+  .box.mono { font-family: var(--mono); font-size: 12px; }
+  .empty, .note { font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat {
+    padding: 8px 6px; text-align: center; border: 2px solid var(--ink); border-radius: 10px;
+    box-shadow: 2px 2px 0 var(--shadow); color: #1f1d1a;
+  }
+  .stat b { display: block; font: 800 20px/1.2 var(--mono); }
+  .stat span { font-size: 11px; font-weight: 700; }
+  .rows { display: flex; flex-direction: column; gap: 6px; }
+  .crow {
+    display: block; width: 100%; text-align: left; padding: 8px 10px; cursor: pointer;
+    font-size: 12.5px; line-height: 1.5; color: var(--ink); background: var(--bg);
+    border: 2px solid var(--ink); border-radius: 9px; word-break: break-word;
+  }
+  .crow:hover { box-shadow: 2px 2px 0 var(--shadow); }
+  .crow .from { display: block; font: 700 10.5px var(--mono); color: var(--muted); margin-bottom: 2px; }
+  .crow.next { background: var(--amber-soft); }
+  .cmd { display: flex; gap: 8px; align-items: flex-start; }
+  .cmd code {
+    flex: 1; min-width: 0; padding: 8px 10px; font: 11.5px/1.5 var(--mono); word-break: break-all;
+    background: var(--bg); border: 2px solid var(--ink); border-radius: 9px;
+  }
+  .cmd + .note { margin: 3px 0 10px; }
+  ul.plain { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.65; word-break: break-word; }
+  .chain { font: 12px/1.7 var(--mono); word-break: break-all; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; }
+  .legend i {
+    display: inline-block; width: 16px; height: 12px; margin-right: 5px; vertical-align: -1px;
+    border: 2px solid var(--ink); border-radius: 3px;
+  }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; font-size: 12.5px; align-items: center; }
+  .keys kbd {
+    justify-self: start; padding: 1px 7px; font: 700 11px var(--mono);
+    border: 1.6px solid var(--ink); border-radius: 5px; background: var(--bg);
+  }
+  .meta { margin-top: 22px; font: 11px var(--mono); color: var(--muted); }
+
+  #emptyState { position: fixed; inset: 0; display: none; place-items: center; z-index: 20; padding: 16px; }
+  #emptyState .card {
+    max-width: 420px; padding: 22px; background: var(--surface); border: 2.5px solid var(--ink);
+    border-radius: 16px; box-shadow: 5px 5px 0 var(--shadow); line-height: 1.7;
+  }
+
+  @media (max-width: 1100px) {
+    .titlepill { max-width: calc(100vw - 32px); }
+    .toolbar { top: 70px; left: 16px; right: auto; flex-wrap: wrap; }
+    .badges { top: 120px; max-width: calc(100vw - 32px); }
+    #panel { top: 166px; }
+  }
+  @media (max-width: 760px) {
+    #panel { top: auto; left: 16px; right: 16px; width: auto; max-height: 44vh; }
+    .titlepill .t { font-size: 15px; }
+    .toolbar { right: 16px; }
+    .search { flex: 1 1 100%; width: auto; }
+    .zoombar { bottom: auto; top: 214px; }
+    .zoombar .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="viewport"><div id="world"><div id="groups"></div><svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg><div id="nodes"></div><div id="chips"></div></div></div>
+
+<header class="hud titlepill" id="titlepill"><span class="num" id="stepNum">00</span><span class="t" id="titleText">架构推演看板</span></header>
+<div class="hud badges" id="badges"></div>
+<div class="hud toolbar" id="toolbar">
+  <label class="search" title="搜索节点名称、ID 或规范（快捷键 /）">
+    <input id="search" type="search" placeholder="搜索节点" autocomplete="off" aria-label="搜索节点">
+    <span class="count" id="searchCount"></span><kbd>/</kbd>
+  </label>
+  <button class="btn" id="btnFog" type="button" aria-pressed="true" title="显示/隐藏储备区节点">储备区</button>
+  <button class="btn" id="btnContracts" type="button" aria-pressed="false" title="在连线上显示全部契约">契约</button>
+  <button class="btn" id="btnTheme" type="button" title="切换亮/暗主题">◐</button>
+  <button class="btn" id="btnPanel" type="button" aria-pressed="true" title="显示/隐藏详情面板">详情</button>
+</div>
+<div class="hud zoombar" id="zoombar">
+  <button class="btn" id="btnOut" type="button" title="缩小 (-)">−</button>
+  <span class="pct" id="zoomPct">100%</span>
+  <button class="btn" id="btnIn" type="button" title="放大 (+)">+</button>
+  <button class="btn" id="btnFit" type="button" title="适配视图 (F)">适配</button>
+  <span class="hint">拖拽平移 · ⌘/Ctrl + 滚轮缩放 · 双击模块进入子系统</span>
+</div>
+<aside id="panel" aria-live="polite"></aside>
+<div id="emptyState"><div class="card"><b>还没有可显示的架构图</b><br>这份模板需要由 <code>arch export-ui</code> 注入 <code>.arch/graph.json</code> 后再打开。</div></div>
+
+<script id="arch-data" type="application/json">__ARCH_DATA__</script>
+<script>
+(function () {
+  'use strict';
+
+  var DATA = null;
+  var raw = (document.getElementById('arch-data').textContent || '').trim();
+  if (raw.charAt(0) === '{') {
+    try { DATA = JSON.parse(raw); } catch (err) { console.error('arch payload parse failed', err); }
+  }
+
+  var root = document.documentElement;
+  try { var savedTheme = localStorage.getItem('arch-grower-theme'); if (savedTheme) root.dataset.theme = savedTheme; } catch (e) {}
+
+  function cssVar(name) { return getComputedStyle(root).getPropertyValue(name).trim(); }
+  function h(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  function sv(tag, attrs) {
+    var e = document.createElementNS(SVGNS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+  function trunc(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+  function shq(s) { s = String(s); return /^[A-Za-z0-9_.:\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'"; }
+
+  var ROOT_GRAPH = (DATA && DATA.graph) || {};
+  var NODE_STATE = (DATA && DATA.node_state) || {};
+  var RECORDS = (DATA && DATA.records) || { enabled: false };
+  var SUBSYSTEMS = (DATA && DATA.subsystems) || {};
+  var CFG = (DATA && DATA.config) || {};
+  var LIMITS = (DATA && DATA.limits) || { holes: 3, solids: 7 };
+  var IMPL_TEXT = { planned: '未实现', building: '实现中', built: '已实现' };
+  var VERIFY_TEXT = { none: '未验证', unit: '单测', api: '接口实测', device: '真机实测' };
+  var TOPO_TEXT = { pipeline: '流水线', star: '星形', ring: '环形' };
+  var STATUS_TEXT = { solid: '已确定 · SOLID', hole: '待定 · HOLE', fog: '储备 · FOG', super_node: '子系统 · SUPER' };
+
+  var FAM = {
+    blue: { tag: '#b9cdfd', dot: '#4f6bed' }, green: { tag: '#a8e2c0', dot: '#36a872' },
+    purple: { tag: '#cdbffd', dot: '#8466ee' }, coral: { tag: '#ffbcb0', dot: '#ec6a58' },
+    teal: { tag: '#a6e3df', dot: '#25a196' }, orange: { tag: '#ffd2a1', dot: '#ee8a2f' },
+    pink: { tag: '#f8c0dc', dot: '#dc5c9a' }, slate: { tag: '#dcd7cd', dot: '#8a8377' }
+  };
+  var TYPE_FAMILY = {
+    input: 'blue', entry: 'blue', ingest: 'blue', source: 'blue',
+    output: 'coral', sink: 'coral', delivery: 'coral',
+    service: 'green', core: 'green', worker: 'green',
+    llm: 'purple', ai: 'purple', model: 'purple', router: 'purple', hub: 'purple',
+    storage: 'teal', db: 'teal', store: 'teal', cache: 'teal',
+    reality_gate: 'orange', gate: 'orange', probe: 'orange',
+    adapter: 'pink', port: 'slate', super_node: 'purple'
+  };
+  var HASH_FAMS = ['blue', 'green', 'purple', 'teal', 'orange', 'pink', 'coral'];
+  var STAGE_FAMS = ['green', 'blue', 'purple', 'teal', 'orange', 'pink', 'coral'];
+
+  function famFor(key) {
+    var k = String(key || '').toLowerCase().trim();
+    if (TYPE_FAMILY[k]) return TYPE_FAMILY[k];
+    var first = k.split(/[\s·_\-:\/]+/)[0];
+    if (TYPE_FAMILY[first]) return TYPE_FAMILY[first];
+    var hsh = 0; for (var i = 0; i < k.length; i++) hsh = (hsh * 31 + k.charCodeAt(i)) >>> 0;
+    return HASH_FAMS[hsh % HASH_FAMS.length];
+  }
+  function hexA(hex, a) {
+    var v = parseInt(hex.slice(1), 16);
+    return 'rgba(' + (v >> 16 & 255) + ',' + (v >> 8 & 255) + ',' + (v & 255) + ',' + a + ')';
+  }
+  function stateOf(id) {
+    var st = NODE_STATE[id] || {};
+    return { impl: st.impl || 'planned', verify: (st.verify && st.verify.level) || 'none',
+             date: (st.verify && st.verify.date) || '', refs: st.refs || [], files: st.files || [] };
+  }
+  function leavesOf(n) {
+    var out = [];
+    (n.children || []).forEach(function (c) { if (c.status === 'super_node') out = out.concat(leavesOf(c)); else out.push(c); });
+    return out;
+  }
+  function scopeHit(scope, ids) { return (scope || ['global']).some(function (s) { return ids.indexOf(s) >= 0; }); }
+  function displayLabel(n) {
+    var l = String(n.label == null ? '' : n.label).replace(/^\s*\?\s*/, '').trim();
+    return l || n.id;
+  }
+  function childCount(n) { return Array.isArray(n.children) ? n.children.length : 0; }
+
+  // Index every node at every depth so deep links & drill-down resolve cleanly.
+  var ALL_BY_ID = new Map();
+  var PARENT_OF = new Map();
+  function indexTree(container, parentId) {
+    var list = container.children || container.nodes || [];
+    list.forEach(function (n) {
+      if (!n || n.id == null) return;
+      var id = String(n.id);
+      ALL_BY_ID.set(id, n);
+      PARENT_OF.set(id, parentId);
+      if (n.status === 'super_node') indexTree(n, id);
+    });
+  }
+  indexTree(ROOT_GRAPH, null);
+
+  var seedText = (DATA && DATA.seed) ? String(DATA.seed).trim() : '';
+  var firstLine = seedText.split('\n')[0] || '';
+  var title = (firstLine.split('：')[0].split(':')[0].trim() || firstLine || '架构推演看板').slice(0, 40);
+
+  document.title = trunc(title, 30) + ' · 架构图';
+  document.getElementById('titleText').textContent = title;
+  document.getElementById('titlepill').title = seedText || title;
+  var stepEl = document.getElementById('stepNum');
+  stepEl.textContent = String(ROOT_GRAPH.step || 0).padStart(2, '0');
+  stepEl.title = '当前推演步数 Step ' + (ROOT_GRAPH.step || 0);
+
+  if (!DATA || !(ROOT_GRAPH.nodes && ROOT_GRAPH.nodes.length)) {
+    document.getElementById('emptyState').style.display = 'grid';
+  }
+
+  // ------------------------------------------------------- mutable view state
+  var state = {
+    scopeStack: [],      // array of super_node IDs from outermost to current
+    selected: null,
+    query: '',
+    showFog: true,
+    showContracts: false
+  };
+
+  // Current rendered scope locals
+  var curContainer = ROOT_GRAPH;
+  var curTopology = 'pipeline';
+  var curLayout = 'pipeline';
+  var nodes = [], byId = new Map(), edges = [], active = [], fogs = [], aSet = new Set(), aEdges = [];
+  var predA = new Map(), succA = new Map();
+  var nextFocus = null, skeleton = null, skelEdges = new Set(), curWarnings = [];
+  var boxes = new Map(), groups = [], nodeEls = new Map(), edgeEls = [], mainPath = [];
+  var edgeRoutes = new Map();   // 'from\u0000to' -> waypoints of a rank-skipping pipeline edge
+  var WORLD_W = 1, WORLD_H = 1;
+  var matches = null;
+
+  var FONT = cssVar('--font'), MONO = cssVar('--mono');
+  var NODE_H = 50, SEED_H = 54, GAP_X = 112, ROW_H = 124, FOG_GAP_Y = 80, PAD = 90;
+  var measureCtx = document.createElement('canvas').getContext('2d');
+  function textW(t, font) { measureCtx.font = font; return measureCtx.measureText(String(t)).width; }
+  function tagW(t) { return textW(String(t).toUpperCase(), '700 9.5px ' + MONO) + String(t).length * 0.76 + 16; }
+
+  var isFog = function (n) { return n.status === 'fog'; };
+  function roleOf(n) {
+    if (n.role) return n.role;
+    var t = String(n.type || '').trim();
+    if (t && t !== 'port') return t;
+    if (isFog(n)) return 'port';
+    if (predA.has(n.id) && !predA.get(n.id).length) return 'input';
+    if (succA.has(n.id) && !succA.get(n.id).length) return 'output';
+    return 'port';
+  }
+  function tagFor(n) {
+    if (n.status === 'hole') return { text: '待定 · ?', bg: '#f8d877' };
+    if (n.status === 'fog') return { text: '储备 · FOG', bg: '#dcd6ee' };
+    if (n.status === 'super_node') {
+      var st = (SUBSYSTEMS[n.id] && SUBSYSTEMS[n.id].topology) || n.topology || 'pipeline';
+      return { text: '子系统 · ' + st + ' · ' + childCount(n), bg: FAM.purple.tag };
+    }
+    var r = roleOf(n);
+    return { text: r.replace(/_/g, ' '), bg: FAM[famFor(r)].tag };
+  }
+  // A 34x22 sketch of a subsystem's inside: its direct children laid out by the
+  // subsystem's own topology, each dot coloured by status (settled / hole /
+  // nested subsystem). Up to 7 children are drawn.
+  var THUMB_FILL = { solid: '#36a872', hole: '#f6cf5a', super_node: '#7c6cf0' };
+  function subsystemThumb(n) {
+    var topo = (SUBSYSTEMS[n.id] && SUBSYSTEMS[n.id].topology) || n.topology || 'pipeline';
+    var kids = (n.children || []).filter(function (k) { return k.status !== 'fog'; }).slice(0, 7);
+    // Kept flat so the type chip above and the progress pill below never cover it.
+    var g = sv('svg', { 'class': 'thumb', width: 34, height: 22, viewBox: '0 0 34 22', 'aria-hidden': 'true' });
+    var CX = 17, CY = 11, pts = [];
+    if (!kids.length) return g;
+    if (topo === 'star') {
+      var hi = kids.findIndex(function (k) { return k.role === 'hub'; });
+      if (hi < 0) hi = 0;
+      var rest = kids.filter(function (_, i) { return i !== hi; });
+      pts.push({ k: kids[hi], x: CX, y: CY, r: 3.8 });
+      rest.forEach(function (k, i) {
+        // Two spokes form a V above the hub so it never reads as a 3-dot pipeline.
+        var a = rest.length === 2 ? -3 * Math.PI / 4 + i * Math.PI / 2
+          : -Math.PI / 2 + (2 * Math.PI * i) / rest.length;
+        var p = { k: k, x: CX + Math.cos(a) * 13, y: CY + Math.sin(a) * 7.5, r: 2.8 };
+        g.appendChild(sv('line', { x1: CX, y1: CY, x2: p.x, y2: p.y, 'class': 'tl' }));
+        pts.push(p);
+      });
+    } else if (topo === 'ring') {
+      g.appendChild(sv('ellipse', { cx: CX, cy: CY, rx: 12.5, ry: 7.5, 'class': 'tl' }));
+      kids.forEach(function (k, i) {
+        var a = -Math.PI / 2 + (2 * Math.PI * i) / kids.length;
+        pts.push({ k: k, x: CX + Math.cos(a) * 12.5, y: CY + Math.sin(a) * 7.5, r: 2.9 });
+      });
+    } else {
+      var m = kids.length, x0 = m > 1 ? 3.5 : CX, stepX = m > 1 ? 27 / (m - 1) : 0;
+      kids.forEach(function (k, i) { pts.push({ k: k, x: x0 + i * stepX, y: CY + (m > 3 ? (i % 2 ? 3.5 : -3.5) : 0), r: 2.9 }); });
+      g.appendChild(sv('polyline', { points: pts.map(function (p) { return p.x + ',' + p.y; }).join(' '), 'class': 'tl' }));
+    }
+    pts.forEach(function (p) {
+      g.appendChild(sv('circle', { cx: p.x, cy: p.y, r: p.r, fill: THUMB_FILL[p.k.status] || '#e9e4da', 'class': 'td' }));
+    });
+    return g;
+  }
+
+  function nodeWidth(n, kind) {
+    if (kind === 'seed') {
+      var w0 = textW(trunc(title, 22), '800 17px ' + FONT) + 68;
+      return Math.round(Math.min(320, Math.max(170, Math.max(w0, tagW('IDEA · 一句话想法') + 24))));
+    }
+    if (kind === 'boundary') {
+      var wb = textW(n.label, '650 13px ' + FONT) + 46;
+      return Math.round(Math.min(240, Math.max(124, wb)));
+    }
+    var label = displayLabel(n);
+    var iconW = n.status === 'solid' ? 13 : (n.status === 'super_node' ? 34 : 21);
+    var w = textW(label, (n.role === 'hub' ? '800 16px ' : '650 15px ') + FONT) + 47 + iconW + 8;
+    var tw = tagW(tagFor(n).text) + 24;
+    w = Math.max(w, tw);
+    return Math.round(Math.min(280, Math.max(138, w)));
+  }
+
+  function currentScopeId() { return state.scopeStack.length ? state.scopeStack[state.scopeStack.length - 1] : ''; }
+
+  function resolveParentEdgesFor(scopeId) {
+    if (!scopeId) return { in: [], out: [] };
+    var pid = PARENT_OF.get(scopeId);
+    var pCont = pid ? ALL_BY_ID.get(pid) : ROOT_GRAPH;
+    var pEdges = (pCont && (pCont.inner_edges || pCont.edges)) || [];
+    var bin = [], bout = [];
+    pEdges.forEach(function (e) {
+      var k = e.kind || 'primary';
+      if (String(e.to) === scopeId || (k === 'bidirectional' && String(e.from) === scopeId)) {
+        bin.push({ other: String(e.from) === scopeId ? String(e.to) : String(e.from), contract: e.contract || '', kind: k });
+      }
+      if (String(e.from) === scopeId || (k === 'bidirectional' && String(e.to) === scopeId)) {
+        bout.push({ other: String(e.to) === scopeId ? String(e.from) : String(e.to), contract: e.contract || '', kind: k });
+      }
+    });
+    return { in: bin, out: bout };
+  }
+
+  // ------------------------------------------------------- layout engines
+  function buildPipelineLayout(hasSeed, bPorts) {
+    // Layered (Sugiyama-style) layout:
+    //   1. rank nodes along non-feedback edges (longest path from the sources);
+    //   2. give every edge that skips ranks a chain of invisible waypoints, one
+    //      per skipped column, so it gets its own lane instead of being drawn
+    //      straight through the nodes in between;
+    //   3. reorder each column by neighbour barycenters to cut crossings;
+    //   4. place columns vertically: the main path stays on row 0, everything
+    //      else settles near its neighbours while keeping column order.
+    var pPred = new Map(), pSucc = new Map();
+    active.forEach(function (n) { pPred.set(n.id, []); pSucc.set(n.id, []); });
+    aEdges.forEach(function (e) {
+      if (e.kind === 'feedback' || e.dep || e.from === e.to) return;
+      pSucc.get(e.from).push(e.to);
+      pPred.get(e.to).push(e.from);
+    });
+    var indegL = new Map(active.map(function (n) { return [n.id, pPred.get(n.id).length]; }));
+    var order = [], q = active.filter(function (n) { return indegL.get(n.id) === 0; }).map(function (n) { return n.id; });
+    while (q.length) {
+      var u = q.shift(); order.push(u);
+      pSucc.get(u).forEach(function (v) { indegL.set(v, indegL.get(v) - 1); if (indegL.get(v) === 0) q.push(v); });
+    }
+    var inOrder = new Set(order);
+    active.forEach(function (n) { if (!inOrder.has(n.id)) order.push(n.id); });
+
+    var rank = new Map(), dist = new Map(), prevL = new Map();
+    order.forEach(function (id) {
+      var r = 1, d = 1, p = null;
+      pPred.get(id).forEach(function (pv) {
+        if (rank.has(pv)) {
+          r = Math.max(r, rank.get(pv) + 1);
+          if (dist.get(pv) + 1 > d) { d = dist.get(pv) + 1; p = pv; }
+        }
+      });
+      rank.set(id, r); dist.set(id, d); prevL.set(id, p);
+    });
+
+    mainPath = [];
+    if (order.length) {
+      var endId = order[0];
+      order.forEach(function (id) { if (dist.get(id) > dist.get(endId)) endId = id; });
+      for (var cur = endId; cur; cur = prevL.get(cur)) mainPath.unshift(cur);
+    }
+    var onMain = new Set(mainPath);
+
+    // A dead-end side branch (one parent, no children) sits in its parent's
+    // column, directly under it. Sinks fed by several nodes or marked as the
+    // exit keep their own column.
+    order.forEach(function (id) {
+      if (onMain.has(id) || pSucc.get(id).length || pPred.get(id).length !== 1) return;
+      if (byId.get(id).role === 'exit') return;
+      var anchor = null;
+      pPred.get(id).forEach(function (pv) { if (!anchor || rank.get(pv) > rank.get(anchor)) anchor = pv; });
+      var st = String(byId.get(id).stage || '').trim();
+      if (st && st !== String(byId.get(anchor).stage || '').trim()) return;
+      rank.set(id, rank.get(anchor));
+    });
+
+    var maxCol = 0;
+    order.forEach(function (id) { maxCol = Math.max(maxCol, rank.get(id)); });
+
+    // Layer items: real nodes plus waypoints for rank-skipping edges.
+    var layers = [], item = new Map();
+    for (var c = 0; c <= maxCol + 1; c++) layers.push([]);
+    order.forEach(function (id) {
+      var it = { id: id, col: rank.get(id), real: true, half: (byId.get(id).role === 'hub' ? 56 : NODE_H) / 2 + 37 };
+      item.set(id, it); layers[it.col].push(id);
+    });
+    var adjUp = new Map(), adjDown = new Map(), sameCol = new Map();
+    function link(a, b) {
+      var ca = item.get(a).col, cb = item.get(b).col;
+      if (ca === cb) {
+        if (!sameCol.has(a)) sameCol.set(a, []); if (!sameCol.has(b)) sameCol.set(b, []);
+        sameCol.get(a).push(b); sameCol.get(b).push(a); return;
+      }
+      var lo = ca < cb ? a : b, hi = ca < cb ? b : a;
+      if (!adjDown.has(lo)) adjDown.set(lo, []); adjDown.get(lo).push(hi);
+      if (!adjUp.has(hi)) adjUp.set(hi, []); adjUp.get(hi).push(lo);
+    }
+    var routeOf = new Map();
+    aEdges.forEach(function (e) {
+      if (e.kind === 'feedback' || e.dep || e.from === e.to) return;
+      var cu = rank.get(e.from), cv = rank.get(e.to);
+      if (cv - cu > 1) {
+        var prev = e.from, chain = [];
+        for (var k = cu + 1; k < cv; k++) {
+          var did = '__w_' + e.from + '\u0000' + e.to + '\u0000' + k;
+          item.set(did, { id: did, col: k, real: false, half: 13 });
+          layers[k].push(did); chain.push(did);
+          link(prev, did); prev = did;
+        }
+        link(prev, e.to);
+        routeOf.set(e.from + '\u0000' + e.to, chain);
+      } else {
+        link(e.from, e.to);
+      }
+    });
+
+    // Crossing reduction: alternate downward / upward barycenter sweeps.
+    var pos = new Map();
+    function index() { layers.forEach(function (L) { L.forEach(function (id, i) { pos.set(id, i); }); }); }
+    index();
+    function bary(id, nbrMap) {
+      var ns = (nbrMap.get(id) || []).concat((sameCol.get(id) || []));
+      if (!ns.length) return pos.get(id);
+      var sum = 0;
+      ns.forEach(function (n) { sum += pos.get(n) + ((sameCol.get(id) || []).indexOf(n) >= 0 ? 0.5 : 0); });
+      return sum / ns.length;
+    }
+    for (var it2 = 0; it2 < 12; it2++) {
+      var down = it2 % 2 === 0;
+      for (var li = down ? 1 : maxCol; down ? li <= maxCol : li >= 1; li += down ? 1 : -1) {
+        var L = layers[li];
+        var key = new Map(L.map(function (id) { return [id, bary(id, down ? adjUp : adjDown)]; }));
+        L.sort(function (a, b) { return key.get(a) - key.get(b) || pos.get(a) - pos.get(b); });
+        L.forEach(function (id, i) { pos.set(id, i); });
+      }
+    }
+
+    // Vertical placement. Main-path nodes are fixed at 0; each column keeps
+    // its order with a minimum gap, others pulled towards their neighbours.
+    var y = new Map();
+    layers.forEach(function (L) {
+      var acc = 0;
+      L.forEach(function (id, i) {
+        if (i) acc += item.get(L[i - 1]).half + item.get(id).half;
+        y.set(id, acc);
+      });
+      var mainIdx = L.findIndex(function (id) { return onMain.has(id); });
+      var shift = mainIdx >= 0 ? -y.get(L[mainIdx]) : 0;
+      L.forEach(function (id) { y.set(id, y.get(id) + shift); });
+    });
+    function sep(a, b) { return item.get(a).half + item.get(b).half; }
+    for (var pass = 0; pass < 8; pass++) {
+      layers.forEach(function (L) {
+        if (!L.length) return;
+        var want = L.map(function (id) {
+          if (onMain.has(id)) return 0;
+          var ns = (adjUp.get(id) || []).concat(adjDown.get(id) || []);
+          if (!ns.length) return y.get(id);
+          return ns.reduce(function (s, n) { return s + y.get(n); }, 0) / ns.length;
+        });
+        var mainIdx = L.findIndex(function (id) { return onMain.has(id); });
+        if (mainIdx >= 0) {
+          y.set(L[mainIdx], 0);
+          for (var i = mainIdx + 1; i < L.length; i++) y.set(L[i], Math.max(want[i], y.get(L[i - 1]) + sep(L[i - 1], L[i])));
+          for (var j = mainIdx - 1; j >= 0; j--) y.set(L[j], Math.min(want[j], y.get(L[j + 1]) - sep(L[j], L[j + 1])));
+        } else {
+          var ys = [];
+          for (var m = 0; m < L.length; m++) ys.push(m ? Math.max(want[m], ys[m - 1] + sep(L[m - 1], L[m])) : want[m]);
+          var off = 0;
+          for (m = 0; m < L.length; m++) off += ys[m] - want[m];
+          off /= L.length;
+          for (m = 0; m < L.length; m++) y.set(L[m], ys[m] - off);
+        }
+      });
+    }
+
+    var colW = [];
+    colW[0] = hasSeed ? nodeWidth(null, 'seed') : (bPorts.in.length ? Math.max.apply(null, bPorts.in.map(function (p) { return nodeWidth(p, 'boundary'); })) : 0);
+    for (c = 1; c <= maxCol; c++) colW[c] = 0;
+    active.forEach(function (n) { n._w = nodeWidth(n); colW[rank.get(n.id)] = Math.max(colW[rank.get(n.id)], n._w); });
+    for (c = 1; c <= maxCol; c++) if (!colW[c] && layers[c].length) colW[c] = 60;   // waypoint-only column
+    var colX = [], xAcc = 0;
+    for (c = 0; c <= maxCol; c++) { colX[c] = xAcc; if (colW[c]) xAcc += colW[c] + GAP_X; }
+
+    if (hasSeed) boxes.set('__seed__', { x: 0, y: -SEED_H / 2, w: colW[0], h: SEED_H });
+    bPorts.in.forEach(function (p, i) {
+      var w = nodeWidth(p, 'boundary');
+      var yy = (i - (bPorts.in.length - 1) / 2) * 76 - 22;
+      boxes.set(p.id, { x: colX[0] + (colW[0] - w), y: yy, w: w, h: 44 });
+    });
+    bPorts.out.forEach(function (p, i) {
+      var w = nodeWidth(p, 'boundary');
+      var yy = (i - (bPorts.out.length - 1) / 2) * 76 - 22;
+      boxes.set(p.id, { x: xAcc, y: yy, w: w, h: 44 });
+    });
+    active.forEach(function (n) {
+      var cc = rank.get(n.id);
+      var nh = n.role === 'hub' ? 56 : NODE_H;
+      boxes.set(n.id, { x: colX[cc] + (colW[cc] - n._w) / 2, y: y.get(n.id) - nh / 2, w: n._w, h: nh });
+    });
+    // Waypoint lanes: the edge runs straight across each skipped column at its own height.
+    routeOf.forEach(function (chain, key) {
+      edgeRoutes.set(key, chain.map(function (did) {
+        var cc = item.get(did).col, yy = y.get(did);
+        return [{ x: colX[cc] - 6, y: yy }, { x: colX[cc] + colW[cc] + 6, y: yy }];
+      }).reduce(function (a, b) { return a.concat(b); }, []));
+    });
+    return { guides: [] };
+  }
+
+  // Grid layout computed at export (arch_engine/layout.py): every node has a cell,
+  // every edge a route through the channels between cells. Column widths and row
+  // heights come from the measured node sizes, so boxes never overlap; channels
+  // widen to fit the tracks of the edges that share them.
+  var gridPts = new Map();   // 'from\u0000to' -> pixel points of a routed edge
+  var gridBus = null;        // grid layout: where subsystem boundary links meet
+  var gridLabels = new Map(); // grid layout: 'from\u0000to' -> where its contract label sits
+  var CHIP_FONT = '600 10.5px ' + FONT;
+  function chipW(t) { return Math.min(CHIP_MAX, textW(t, CHIP_FONT) + 18); }
+  var FRAME_SIDE = 26, FRAME_TOP = 32, FRAME_BOTTOM = 34, FRAME_GAP = 44, CHIP_MAX = 240, CHIP_LINES = 5;
+  var TRACK = 6;
+  function buildGridLayout(bPorts, G) {
+    var cells = {}, cols = 0, rows = 0, spill = 0;
+    active.forEach(function (n) {
+      var c = G.cells && G.cells[n.id];
+      if (c) { cells[n.id] = [c[0], c[1]]; cols = Math.max(cols, c[0] + 1); rows = Math.max(rows, c[1] + 1); }
+    });
+    active.forEach(function (n) { if (!cells[n.id]) cells[n.id] = [spill++, rows]; });
+    if (spill) { rows += 1; cols = Math.max(cols, spill); }
+
+    // Widest track used in each channel, per axis.
+    var trackX = {}, trackY = {};
+    (G.routes || []).forEach(function (r) {
+      r.pts.forEach(function (p) {
+        if (p[0] % 2) trackX[p[0]] = Math.max(trackX[p[0]] || 0, Math.abs(p[2]));
+        if (p[1] % 2) trackY[p[1]] = Math.max(trackY[p[1]] || 0, Math.abs(p[3]));
+      });
+    });
+    var colW = [], rowH = [];
+    for (var c = 0; c < cols; c++) colW.push(80);
+    for (var r = 0; r < rows; r++) rowH.push(NODE_H);
+    active.forEach(function (n) {
+      n._w = nodeWidth(n);
+      var cr = cells[n.id];
+      colW[cr[0]] = Math.max(colW[cr[0]], n._w);
+      rowH[cr[1]] = Math.max(rowH[cr[1]], n.role === 'hub' ? 56 : NODE_H);
+    });
+    // Extra room a channel must have: needX / needY keyed by odd lattice index.
+    var needX = {}, needY = {};
+    function need(m, k, v) { m[k] = Math.max(m[k] || 0, v); }
+
+    // Stage frames sitting next to each other get both frame margins plus a gap.
+    var span = {};
+    active.forEach(function (n) {
+      var st = String(n.stage || '').trim(), cr = cells[n.id];
+      if (!st) return;
+      var sp = span[st] || (span[st] = { c0: cr[0], c1: cr[0], r0: cr[1], r1: cr[1] });
+      sp.c0 = Math.min(sp.c0, cr[0]); sp.c1 = Math.max(sp.c1, cr[0]);
+      sp.r0 = Math.min(sp.r0, cr[1]); sp.r1 = Math.max(sp.r1, cr[1]);
+    });
+    var spans = Object.keys(span).map(function (k) { return span[k]; });
+    spans.forEach(function (a) {
+      spans.forEach(function (b) {
+        if (a === b) return;
+        if (b.r0 === a.r1 + 1 && a.c0 <= b.c1 && b.c0 <= a.c1) need(needY, 2 * a.r1 + 1, FRAME_TOP + FRAME_BOTTOM + FRAME_GAP);
+        if (b.c0 === a.c1 + 1 && a.r0 <= b.r1 && b.r0 <= a.r1) need(needX, 2 * a.c1 + 1, 2 * FRAME_SIDE + FRAME_GAP);
+      });
+    });
+
+    // Contract labels: pick a spot on each route and make its channel wide enough to show the label whole.
+    var contractOf = {};
+    aEdges.forEach(function (e) { if (e.contract && e.contract !== 'TBD') contractOf[e.from + '\u0000' + e.to] = e.contract; });
+    var labelAt = [];
+    (G.routes || []).forEach(function (r) {
+      var text = contractOf[r.from + '\u0000' + r.to];
+      if (!text || !cells[r.from] || !cells[r.to]) return;
+      var tw = textW(text, CHIP_FONT) + 18;
+      var lines = Math.min(CHIP_LINES, Math.ceil(tw / (CHIP_MAX - 18)));
+      var w = Math.min(CHIP_MAX, tw), h = lines * 14 + 10;
+      var a = cells[r.from], b = cells[r.to];
+      var L = [[2 * a[0], 2 * a[1], 0, 0]].concat(r.pts, [[2 * b[0], 2 * b[1], 0, 0]]);
+      var pick = null, rank = -1;
+      for (var i = 0; i + 1 < L.length; i++) {
+        var p = L[i], q = L[i + 1], cand = null, rk;
+        if (p[1] === q[1]) {
+          var lo = Math.min(p[0], q[0]), hi = Math.max(p[0], q[0]);
+          if (p[1] % 2 && hi - lo >= 2) { cand = { x2: (lo + hi) / 2, y2: p[1], ox: 0, oy: p[3] }; rk = 30 + hi - lo; }
+          else if (p[1] % 2 === 0) {
+            var odd = [];
+            for (var k = lo + 1; k < hi; k++) if (k % 2) odd.push(k);
+            if (odd.length) { cand = { x2: odd[(odd.length - 1) >> 1], y2: p[1], ox: 0, oy: p[3], wide: true }; rk = 20; }
+          } else { cand = { x2: (lo + hi) / 2, y2: p[1], ox: 0, oy: p[3] }; rk = 1; }
+        } else {
+          var lo2 = Math.min(p[1], q[1]), hi2 = Math.max(p[1], q[1]), ys = [];
+          for (var k2 = lo2; k2 <= hi2; k2++) if (k2 % 2) ys.push(k2);
+          if (ys.length) { cand = { x2: p[0], y2: ys[(ys.length - 1) >> 1], ox: p[2], oy: 0, tall: true }; rk = 10; }
+        }
+        if (cand && rk > rank) { pick = cand; rank = rk; }
+      }
+      if (!pick) return;
+      if (pick.wide) need(needX, pick.x2, w + 28);
+      if (pick.tall || pick.y2 % 2) need(needY, pick.y2, h + 26);
+      pick.key = r.from + '\u0000' + r.to; pick.w = w; pick.h = h; pick.L = L; pick.rank = rank;
+      labelAt.push(pick);
+    });
+
+    function chan(t, base, extra) { return Math.max(base, 2 * (t || 0) * TRACK + 44, extra || 0); }
+    function cx(k) { return chan(trackX[k], 96, needX[k]); }
+    function cy(k) { return chan(trackY[k], 64, needY[k]); }
+    var colX = [], x = cx(-1);
+    for (c = 0; c < cols; c++) { colX.push(x); x += colW[c] + cx(2 * c + 1); }
+    var rowY = [], y = cy(-1);
+    for (r = 0; r < rows; r++) { rowY.push(y); y += rowH[r] + cy(2 * r + 1); }
+    function mapX(x2) {
+      if (x2 % 2 === 0) return colX[x2 / 2] + colW[x2 / 2] / 2;
+      var k = (x2 - 1) / 2;
+      return k < 0 ? colX[0] - cx(-1) / 2 : colX[k] + colW[k] + cx(x2) / 2;
+    }
+    function mapY(y2) {
+      if (y2 % 2 === 0) return rowY[y2 / 2] + rowH[y2 / 2] / 2;
+      var k = (y2 - 1) / 2;
+      return k < 0 ? rowY[0] - cy(-1) / 2 : rowY[k] + rowH[k] + cy(y2) / 2;
+    }
+    function mapAny(v, f) { return v === Math.floor(v) ? f(v) : (f(Math.floor(v)) + f(Math.ceil(v))) / 2; }
+    active.forEach(function (n) {
+      var cr = cells[n.id], nh = n.role === 'hub' ? 56 : NODE_H;
+      boxes.set(n.id, { x: mapX(2 * cr[0]) - n._w / 2, y: mapY(2 * cr[1]) - nh / 2, w: n._w, h: nh });
+    });
+    // Labels: start at the chosen spot, then slide along the route until clear of boxes and earlier labels.
+    gridLabels = new Map();
+    var placed = [];
+    function clash(x0, y0, w, h) {
+      var hit = false;
+      boxes.forEach(function (b) { if (x0 < b.x + b.w + 4 && b.x - 4 < x0 + w && y0 < b.y + b.h + 4 && b.y - 4 < y0 + h) hit = true; });
+      return hit || placed.some(function (q) { return x0 < q.x + q.w + 6 && q.x - 6 < x0 + w && y0 < q.y + q.h + 6 && q.y - 6 < y0 + h; });
+    }
+    labelAt.sort(function (a, b) { return b.rank - a.rank; }).forEach(function (l) {
+      var px = l.L.map(function (p) { return { x: mapX(p[0]) + p[2] * TRACK, y: mapY(p[1]) + p[3] * TRACK }; });
+      var tries = [{ x: mapAny(l.x2, mapX) + l.ox * TRACK, y: mapAny(l.y2, mapY) + l.oy * TRACK }];
+      for (var i = 0; i + 1 < px.length; i++) {
+        for (var t = 1; t < 8; t++) tries.push({ x: px[i].x + (px[i + 1].x - px[i].x) * t / 8, y: px[i].y + (px[i + 1].y - px[i].y) * t / 8 });
+      }
+      var at = tries.find(function (c) { return !clash(c.x - l.w / 2, c.y - l.h / 2, l.w, l.h); }) || tries[0];
+      placed.push({ x: at.x - l.w / 2, y: at.y - l.h / 2, w: l.w, h: l.h });
+      gridLabels.set(l.key, { x: at.x, y: at.y, w: l.w });
+    });
+
+    function port(b, side) {
+      if (side === 'r') return { x: b.x + b.w, y: b.y + b.h / 2 };
+      if (side === 'l') return { x: b.x, y: b.y + b.h / 2 };
+      if (side === 't') return { x: b.x + b.w / 2, y: b.y };
+      return { x: b.x + b.w / 2, y: b.y + b.h };
+    }
+    gridPts = new Map();
+    (G.routes || []).forEach(function (r) {
+      var a = boxes.get(r.from), b = boxes.get(r.to);
+      if (!a || !b) return;
+      var pts = [port(a, r.src)];
+      r.pts.forEach(function (p) { pts.push({ x: mapX(p[0]) + p[2] * TRACK, y: mapY(p[1]) + p[3] * TRACK }); });
+      pts.push(port(b, r.dst));
+      gridPts.set(r.from + '\u0000' + r.to, pts);
+    });
+
+    // Boundary ports of a subsystem: inputs on the left, outputs on the right.
+    var midY = (rowY[0] + y) / 2;
+    // The stub between a port and its bus is long enough to carry the port's contract label.
+    function stub(list) {
+      var m = 0;
+      list.forEach(function (p) { if (p.contract && p.contract !== 'TBD') m = Math.max(m, chipW(p.contract)); });
+      return m ? m + 28 : 20;
+    }
+    var sIn = stub(bPorts.in), sOut = stub(bPorts.out);
+    bPorts.in.forEach(function (p, i) {
+      var w = nodeWidth(p, 'boundary');
+      boxes.set(p.id, { x: -20 - sIn - w, y: midY + (i - (bPorts.in.length - 1) / 2) * 76 - 22, w: w, h: 44 });
+    });
+    bPorts.out.forEach(function (p, i) {
+      var w = nodeWidth(p, 'boundary');
+      boxes.set(p.id, { x: x + 20 + sOut, y: midY + (i - (bPorts.out.length - 1) / 2) * 76 - 22, w: w, h: 44 });
+    });
+    // Boundary links meet on one bus per side instead of a port-by-node fan.
+    var occ = {};
+    active.forEach(function (n) { occ[cells[n.id].join(',')] = true; });
+    function clearRow(cr, step) {
+      for (var c = cr[0] + step; c >= 0 && c < cols; c += step) if (occ[c + ',' + cr[1]]) return false;
+      return true;
+    }
+    gridBus = {
+      inX: -20, outX: x + 20, shift: function (dx, dy) { this.inX += dx; this.outX += dx; this.dy = dy; }, dy: 0,
+      enter: function (id) {
+        var b = boxes.get(id), cr = cells[id];
+        if (!b || !cr) return null;
+        var cy = b.y + b.h / 2;
+        if (clearRow(cr, -1)) return [{ x: this.inX, y: cy }, { x: b.x, y: cy }];
+        var ch = mapY(2 * cr[1] - 1) + this.dy, cx = b.x + b.w / 2;
+        return [{ x: this.inX, y: ch }, { x: cx, y: ch }, { x: cx, y: b.y }];
+      },
+      leave: function (id) {
+        var b = boxes.get(id), cr = cells[id];
+        if (!b || !cr) return null;
+        var cy = b.y + b.h / 2;
+        if (clearRow(cr, 1)) return [{ x: b.x + b.w, y: cy }, { x: this.outX, y: cy }];
+        var ch = mapY(2 * cr[1] - 1) + this.dy, cx = b.x + b.w / 2;
+        return [{ x: cx, y: b.y }, { x: cx, y: ch }, { x: this.outX, y: ch }];
+      },
+    };
+    mainPath = (skeleton || []).slice();
+    return { guides: [] };
+  }
+
+  // Orthogonal path through the points, corners rounded.
+  function orthoPath(pts) {
+    var d = 'M' + pts[0].x + ',' + pts[0].y, len = 0;
+    for (var i = 1; i < pts.length; i++) {
+      var p = pts[i - 1], q = pts[i];
+      len += Math.abs(q.x - p.x) + Math.abs(q.y - p.y);
+      if (i === pts.length - 1) { d += ' L' + q.x + ',' + q.y; break; }
+      var n = pts[i + 1];
+      var r1 = Math.min(10, (Math.abs(q.x - p.x) + Math.abs(q.y - p.y)) / 2);
+      var r2 = Math.min(10, (Math.abs(n.x - q.x) + Math.abs(n.y - q.y)) / 2);
+      var rr = Math.min(r1, r2);
+      var ux = Math.sign(q.x - p.x), uy = Math.sign(q.y - p.y), vx = Math.sign(n.x - q.x), vy = Math.sign(n.y - q.y);
+      d += ' L' + (q.x - ux * rr) + ',' + (q.y - uy * rr) + ' Q' + q.x + ',' + q.y + ' ' + (q.x + vx * rr) + ',' + (q.y + vy * rr);
+    }
+    return { d: d, gap: Math.max(120, len * 0.5) };
+  }
+
+  // Constrained overlap repulsion, run once after a layout. Only boxes that
+  // really overlap (plus a small margin) are pushed apart, and only along the
+  // axis that keeps the layout's meaning: vertically in a pipeline (columns
+  // stay columns), radially around the centre in star / ring (angles stay).
+  // No randomness and a fixed iteration cap, so every export looks the same.
+  function relaxOverlaps() {
+    var ids = Array.from(boxes.keys());
+    var main = new Set(mainPath);
+    // pinned never move; main-path nodes move only when the other one is pinned too.
+    var pinned = new Set(['__seed__']);
+    if (curLayout === 'pipeline') mainPath.forEach(function (id) { pinned.add(id); });
+    var GX = 26, GY = 20;
+    function ctr(b) { return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
+    for (var iter = 0; iter < 40; iter++) {
+      var moved = false;
+      for (var i = 0; i < ids.length; i++) {
+        for (var j = i + 1; j < ids.length; j++) {
+          var A = boxes.get(ids[i]), B = boxes.get(ids[j]);
+          var ox = Math.min(A.x + A.w, B.x + B.w) + GX - Math.max(A.x, B.x);
+          var oy = Math.min(A.y + A.h, B.y + B.h) + GY - Math.max(A.y, B.y);
+          if (ox <= 0 || oy <= 0) continue;
+          var pa = pinned.has(ids[i]), pb = pinned.has(ids[j]);
+          if (pa && pb) continue;
+          moved = true;
+          if (curLayout === 'pipeline') {
+            var down = ctr(B).y >= ctr(A).y ? 1 : -1;
+            if (pa) B.y += down * oy;
+            else if (pb) A.y -= down * oy;
+            else { A.y -= down * oy / 2; B.y += down * oy / 2; }
+            continue;
+          }
+          // Radial: move the free box, preferring off-ring nodes, else the outer one.
+          var ca = ctr(A), cb = ctr(B), mover;
+          if (pa || pb) mover = pa ? B : A;
+          else if (main.has(ids[i]) !== main.has(ids[j])) mover = main.has(ids[i]) ? B : A;
+          else mover = Math.hypot(cb.x, cb.y) >= Math.hypot(ca.x, ca.y) ? B : A;
+          var c = ctr(mover), r = Math.hypot(c.x, c.y);
+          var ux = r > 1 ? c.x / r : 0, uy = r > 1 ? c.y / r : 1;
+          var step = Math.min(Math.abs(ux) > 0.05 ? ox / Math.abs(ux) : Infinity, Math.abs(uy) > 0.05 ? oy / Math.abs(uy) : Infinity);
+          step = Math.min(isFinite(step) ? step : oy, 160);
+          mover.x += ux * step; mover.y += uy * step;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  // ------------------------------------------------------- edge geometry
+  function boxCenter(b) { return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }
+  function borderPoint(b, tx, ty) {
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    var dx = tx - cx, dy = ty - cy;
+    if (!dx && !dy) return { x: cx, y: cy };
+    var sx = Math.abs(dx) > 0.001 ? (b.w / 2 + 4) / Math.abs(dx) : Infinity;
+    var sy = Math.abs(dy) > 0.001 ? (b.h / 2 + 4) / Math.abs(dy) : Infinity;
+    var t = Math.min(sx, sy);
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+
+  function curvedBetween(a, b, bend) {
+    var ca = boxCenter(a), cb = boxCenter(b);
+    var mx = (ca.x + cb.x) / 2, my = (ca.y + cb.y) / 2;
+    var dx = cb.x - ca.x, dy = cb.y - ca.y;
+    var dist = Math.hypot(dx, dy) || 1;
+    var nx = -dy / dist, ny = dx / dist;
+    var cpx = mx + nx * bend, cpy = my + ny * bend;
+    var p1 = borderPoint(a, cpx, cpy), p2 = borderPoint(b, cpx, cpy);
+    return { d: 'M' + p1.x + ',' + p1.y + ' Q' + cpx + ',' + cpy + ' ' + p2.x + ',' + p2.y, gap: Math.max(90, dist * 0.55) };
+  }
+
+  function sidePath(a, b, opts) {
+    opts = opts || {};
+    if (opts.feedback && curLayout === 'pipeline') {
+      var laneY = opts.laneY;
+      var sx = a.x + a.w * 0.5, sy = a.y + a.h;
+      var ex = b.x + b.w * 0.5, ey = b.y + b.h;
+      return {
+        d: 'M' + sx + ',' + sy + ' C' + sx + ',' + laneY + ' ' + ex + ',' + laneY + ' ' + ex + ',' + ey,
+        gap: Math.max(120, Math.abs(sx - ex) * 0.7)
+      };
+    }
+    if (curLayout !== 'pipeline') {
+      var bend = opts.reversePair ? 32 : (opts.feedback ? 46 : 0);
+      return curvedBetween(a, b, bend);
+    }
+    if (opts.reversePair) {
+      return curvedBetween(a, b, 34);
+    }
+    var ax = a.x + a.w, ay = a.y + a.h / 2, bx = b.x, by = b.y + b.h / 2;
+    if (opts.route && opts.route.length) {
+      return { d: smoothThrough([{ x: ax, y: ay }].concat(opts.route, [{ x: bx, y: by }])), gap: 150 };
+    }
+    if (bx - ax > 24) {
+      var k = Math.max(30, (bx - ax) / 2);
+      return { d: 'M' + ax + ',' + ay + ' C' + (ax + k) + ',' + ay + ' ' + (bx - k) + ',' + by + ' ' + bx + ',' + by, gap: bx - ax };
+    }
+    var acx = a.x + a.w / 2, bcx = b.x + b.w / 2, kk;
+    if (b.y > a.y + a.h) {
+      kk = (b.y - a.y - a.h) / 2;
+      return { d: 'M' + acx + ',' + (a.y + a.h) + ' C' + acx + ',' + (a.y + a.h + kk) + ' ' + bcx + ',' + (b.y - 12 - kk) + ' ' + bcx + ',' + (b.y - 12), gap: 150 };
+    }
+    if (b.y + b.h < a.y) {
+      kk = (a.y - b.y - b.h) / 2;
+      return { d: 'M' + acx + ',' + a.y + ' C' + acx + ',' + (a.y - kk) + ' ' + bcx + ',' + (b.y + b.h + kk) + ' ' + bcx + ',' + (b.y + b.h), gap: 150 };
+    }
+    return curvedBetween(a, b, 90);
+  }
+  // Left-to-right curve through points, leaving and entering each point horizontally.
+  function smoothThrough(pts) {
+    var d = 'M' + pts[0].x + ',' + pts[0].y;
+    for (var i = 1; i < pts.length; i++) {
+      var p = pts[i - 1], q = pts[i];
+      if (Math.abs(q.y - p.y) < 0.5) { d += ' L' + q.x + ',' + q.y; continue; }
+      var k = Math.max(18, (q.x - p.x) / 2);
+      d += ' C' + (p.x + k) + ',' + p.y + ' ' + (q.x - k) + ',' + q.y + ' ' + q.x + ',' + q.y;
+    }
+    return d;
+  }
+  function vPath(x1, y1, x2, y2) {
+    var m = (y2 - y1) / 2;
+    return 'M' + x1 + ',' + y1 + ' C' + x1 + ',' + (y1 + m) + ' ' + x2 + ',' + (y2 - m) + ' ' + x2 + ',' + y2;
+  }
+
+  // ------------------------------------------------------- render current scope
+  var world = document.getElementById('world');
+  var svg = document.getElementById('edges');
+  var nodesLayer = document.getElementById('nodes');
+  var groupsLayer = document.getElementById('groups');
+  var chipsLayer = document.getElementById('chips');
+  var badges = document.getElementById('badges');
+  var panel = document.getElementById('panel');
+
+  function renderScope(keepSelection) {
+    var scopeId = currentScopeId();
+    curContainer = scopeId ? ALL_BY_ID.get(scopeId) : ROOT_GRAPH;
+    if (!curContainer) { state.scopeStack = []; scopeId = ''; curContainer = ROOT_GRAPH; }
+
+    var subMeta = scopeId ? (SUBSYSTEMS[scopeId] || {}) : null;
+    curTopology = (subMeta && subMeta.topology) || curContainer.topology || (DATA && DATA.topology) || 'pipeline';
+    var gridData = DATA && DATA.layouts ? DATA.layouts[scopeId || ''] : null;
+    curLayout = gridData ? 'grid' : 'pipeline';
+
+    var rawNodes = (curContainer.children || curContainer.nodes || []).filter(function (n) { return n && n.id != null; });
+    nodes = rawNodes.map(function (n) { var c = {}; for (var k in n) c[k] = n[k]; c.id = String(n.id); return c; });
+    byId = new Map(nodes.map(function (n) { return [n.id, n]; }));
+
+    var rawEdges = (curContainer.inner_edges || curContainer.edges || []);
+    edges = rawEdges.filter(function (e) { return e && byId.has(String(e.from)) && byId.has(String(e.to)); })
+      .map(function (e) {
+        return { from: String(e.from), to: String(e.to), contract: e.contract == null ? '' : String(e.contract), kind: e.kind || 'primary', dep: !!e.dep };
+      });
+
+    active = nodes.filter(function (n) { return !isFog(n); });
+    fogs = nodes.filter(isFog);
+    aSet = new Set(active.map(function (n) { return n.id; }));
+    aEdges = edges.filter(function (e) { return aSet.has(e.from) && aSet.has(e.to); });
+
+    predA = new Map(); succA = new Map();
+    active.forEach(function (n) { predA.set(n.id, []); succA.set(n.id, []); });
+    aEdges.forEach(function (e) {
+      succA.get(e.from).push(e.to); predA.get(e.to).push(e.from);
+      if (e.kind === 'bidirectional') { succA.get(e.to).push(e.from); predA.get(e.from).push(e.to); }
+    });
+
+    var rawNext = subMeta ? subMeta.next_focus : (DATA && DATA.next_focus);
+    nextFocus = rawNext && byId.has(String(rawNext)) ? String(rawNext) : null;
+    var rawSkel = subMeta ? subMeta.skeleton : (DATA && DATA.skeleton);
+    skeleton = Array.isArray(rawSkel) ? rawSkel.map(String).filter(function (id) { return byId.has(id); }) : null;
+    if (skeleton && !skeleton.length) skeleton = null;
+    curWarnings = (subMeta ? subMeta.warnings : (DATA && DATA.warnings)) || [];
+
+    skelEdges = new Set();
+    if (skeleton) {
+      if (curTopology === 'star') {
+        var sh = skeleton[0];
+        for (var si = 1; si < skeleton.length; si++) {
+          skelEdges.add(sh + '\u0000' + skeleton[si]);
+          skelEdges.add(skeleton[si] + '\u0000' + sh);
+        }
+      } else {
+        for (var si2 = 0; si2 + 1 < skeleton.length; si2++) skelEdges.add(skeleton[si2] + '\u0000' + skeleton[si2 + 1]);
+      }
+    }
+
+    // Boundary port pills when inside a subsystem
+    var bRaw = resolveParentEdgesFor(scopeId);
+    var bPorts = { in: [], out: [] };
+    bRaw.in.forEach(function (b, idx) {
+      var otherNode = ALL_BY_ID.get(b.other);
+      bPorts.in.push({ id: '__bin_' + idx, other: b.other, label: '← ' + (otherNode ? displayLabel(otherNode) : b.other), contract: b.contract, dir: 'in' });
+    });
+    bRaw.out.forEach(function (b, idx) {
+      var otherNode = ALL_BY_ID.get(b.other);
+      bPorts.out.push({ id: '__bout_' + idx, other: b.other, label: (otherNode ? displayLabel(otherNode) : b.other) + ' →', contract: b.contract, dir: 'out' });
+    });
+
+    boxes = new Map();
+    edgeRoutes = new Map();
+    groups = [];
+    // The seed reads as "idea -> entry" only in a left-to-right pipeline; in star
+    // and ring layouts it would steal a slot on the circle (the title pill above
+    // already carries it).
+    var hasSeed = !scopeId && !!seedText && curLayout === 'pipeline';
+    gridPts = new Map();
+    gridLabels = new Map();
+    var layoutRes = curLayout === 'grid' ? buildGridLayout(bPorts, gridData) : buildPipelineLayout(hasSeed, bPorts);
+    if (curLayout !== 'grid') relaxOverlaps();
+
+    // Stage groups: bounding box around each stage's active nodes
+    {
+      var stageOrder = [], stageMembers = new Map();
+      nodes.forEach(function (n) {
+        var st = String(n.stage || '').trim();
+        if (!st) return;
+        if (!stageMembers.has(st)) { stageMembers.set(st, []); stageOrder.push(st); }
+        if (!isFog(n)) stageMembers.get(st).push(n.id);
+      });
+      stageOrder.forEach(function (st, i) {
+        var mem = stageMembers.get(st);
+        if (!mem.length) return;
+        var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        mem.forEach(function (id) { var b = boxes.get(id); if (!b) return; x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); });
+        if (!isFinite(x0)) return;
+        var fam = FAM[STAGE_FAMS[i % STAGE_FAMS.length]];
+        var pillW = textW(st.toUpperCase(), '700 10.5px ' + MONO) + st.length * 0.63 + 22;
+        groups.push({ stage: st, fam: fam, x: x0 - FRAME_SIDE, y: y0 - FRAME_TOP, w: x1 - x0 + 2 * FRAME_SIDE, h: y1 - y0 + FRAME_TOP + FRAME_BOTTOM, pillW: pillW, members: mem });
+      });
+    }
+    var groupByStage = new Map(groups.map(function (g) { return [g.stage, g]; }));
+
+    var bandTop = Infinity, bandBottom = -Infinity;
+    boxes.forEach(function (b) { bandTop = Math.min(bandTop, b.y - 14); bandBottom = Math.max(bandBottom, b.y + b.h); });
+    groups.forEach(function (g) { bandTop = Math.min(bandTop, g.y); bandBottom = Math.max(bandBottom, g.y + g.h + 14); });
+    if (!isFinite(bandTop)) { bandTop = 0; bandBottom = 0; }
+
+    var feedbackCount = aEdges.filter(function (e) { return e.kind === 'feedback'; }).length;
+    var feedbackBandExtra = curLayout === 'pipeline' && feedbackCount ? (feedbackCount * 38 + 46) : 0;
+
+    // Fog placement
+    var placed = { above: [], below: [] };
+    function placeX(side, x, w) {
+      var list = placed[side], moved = true, guard2 = 0;
+      while (moved && guard2++ < 200) {
+        moved = false;
+        for (var i = 0; i < list.length; i++) {
+          var p = list[i];
+          if (x < p.x + p.w + 28 && x + w + 28 > p.x) { x = p.x + p.w + 28; moved = true; }
+        }
+      }
+      list.push({ x: x, w: w });
+      return x;
+    }
+    var fogLinks = [], fogLinkedEdge = new Set();
+    var trayX = 0;
+    fogs.forEach(function (f) {
+      var w = nodeWidth(f);
+      var nb = edges.filter(function (e) { return (e.from === f.id && aSet.has(e.to)) || (e.to === f.id && aSet.has(e.from)); })[0];
+      var side, ax, ay, link = null;
+      if (nb) {
+        var other = nb.from === f.id ? nb.to : nb.from, ob = boxes.get(other);
+        side = 'above'; ax = ob.x + ob.w * 0.62; ay = ob.y;
+        link = { kind: 'node', id: other };
+        fogLinkedEdge.add(nb.from + '\u0000' + nb.to);
+      } else if (f.stage && groupByStage.has(String(f.stage).trim())) {
+        var g = groupByStage.get(String(f.stage).trim());
+        side = 'below'; ax = g.x + 20 + g.pillW / 2; ay = g.y + g.h + 13;
+        link = { kind: 'group', stage: g.stage };
+      } else {
+        side = 'below'; ax = trayX + w / 2; ay = null;
+      }
+      var x = placeX(side, ax - w / 2, w);
+      if (!link) trayX = x + w + 28;
+      var y = side === 'above' ? bandTop - FOG_GAP_Y - NODE_H : bandBottom + feedbackBandExtra + FOG_GAP_Y;
+      boxes.set(f.id, { x: x, y: y, w: w, h: NODE_H });
+      if (link) fogLinks.push({ fog: f.id, side: side, ax: ax, ay: ay, link: link });
+    });
+
+    // Normalise coordinates
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    boxes.forEach(function (b) { minX = Math.min(minX, b.x); minY = Math.min(minY, b.y - 14); maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h + 12); });
+    groups.forEach(function (g) { minX = Math.min(minX, g.x); minY = Math.min(minY, g.y); maxX = Math.max(maxX, g.x + g.w); maxY = Math.max(maxY, g.y + g.h + 14); });
+    if (feedbackBandExtra) maxY = Math.max(maxY, bandBottom + feedbackBandExtra + 16);
+    if (!isFinite(minX)) { minX = minY = 0; maxX = maxY = 1; }
+    var dx = PAD - minX, dy = PAD - minY;
+    boxes.forEach(function (b) { b.x += dx; b.y += dy; });
+    groups.forEach(function (g) { g.x += dx; g.y += dy; });
+    fogLinks.forEach(function (l) { l.ax += dx; if (l.ay != null) l.ay += dy; });
+    layoutRes.guides.forEach(function (g) { g.cx += dx; g.cy += dy; });
+    edgeRoutes.forEach(function (pts) { pts.forEach(function (pt) { pt.x += dx; pt.y += dy; }); });
+    gridPts.forEach(function (pts) { pts.forEach(function (pt) { pt.x += dx; pt.y += dy; }); });
+    if (curLayout === 'grid' && gridBus) gridBus.shift(dx, dy);
+    gridLabels.forEach(function (l) { l.x += dx; l.y += dy; });
+    WORLD_W = maxX - minX + PAD * 2;
+    WORLD_H = maxY - minY + PAD * 2;
+
+    // Clear & re-render DOM
+    groupsLayer.textContent = '';
+    nodesLayer.textContent = '';
+    chipsLayer.textContent = '';
+    svg.textContent = '';
+    world.style.width = WORLD_W + 'px'; world.style.height = WORLD_H + 'px';
+    svg.setAttribute('width', WORLD_W); svg.setAttribute('height', WORLD_H);
+
+    var defs = sv('defs', {});
+    ['', 'pending', 'feedback', 'hot'].forEach(function (kind) {
+      var m = sv('marker', { id: 'arrow' + (kind ? '-' + kind : ''), viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '9', markerHeight: '9', orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' });
+      m.appendChild(sv('path', { d: 'M0,0 L10,5 L0,10 z', 'class': 'arrow' + (kind ? ' ' + kind : '') }));
+      defs.appendChild(m);
+    });
+    svg.appendChild(defs);
+
+    layoutRes.guides.forEach(function (g) {
+      svg.appendChild(sv('ellipse', { cx: g.cx, cy: g.cy, rx: g.rx, ry: g.ry, 'class': 'guide-ring' }));
+    });
+
+    groups.forEach(function (g) {
+      var d = h('div', 'group');
+      d.style.left = g.x + 'px'; d.style.top = g.y + 'px'; d.style.width = g.w + 'px'; d.style.height = g.h + 'px';
+      d.style.setProperty('--g', g.fam.dot); d.style.setProperty('--gfill', hexA(g.fam.dot, 0.13)); d.style.setProperty('--gtag', g.fam.tag);
+      d.appendChild(h('span', 'group-label', g.stage));
+      groupsLayer.appendChild(d);
+      g.el = d;
+    });
+
+    nodeEls = new Map();
+    function makeNode(id, n, special) {
+      var b = boxes.get(id);
+      if (!b) return;
+      var el = h('div', 'node');
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.dataset.id = id;
+      el.style.left = b.x + 'px'; el.style.top = b.y + 'px'; el.style.width = b.w + 'px'; el.style.height = b.h + 'px';
+      var tag;
+      if (special === 'seed') {
+        el.classList.add('seed');
+        tag = h('span', 'tag', 'IDEA · 一句话想法'); tag.style.setProperty('--t', '#fff3b8');
+        el.appendChild(tag); el.appendChild(h('span', 'dot'));
+        el.appendChild(h('span', 'label', trunc(title, 22)));
+        el.title = seedText;
+      } else if (special === 'boundary') {
+        el.classList.add('boundary');
+        el.appendChild(h('span', 'label', n.label));
+        el.title = (n.dir === 'in' ? '父层输入端口：' : '父层输出端口：') + n.other + (n.contract ? '\n契约：' + n.contract : '');
+      } else {
+        var t = tagFor(n);
+        tag = h('span', 'tag', t.text); tag.style.setProperty('--t', t.bg);
+        el.appendChild(tag);
+        if (n.role === 'hub') el.classList.add('hub');
+        if (n.status === 'hole') { el.classList.add('hole'); el.appendChild(h('span', 'qicon', '?')); }
+        else if (n.status === 'fog') { el.classList.add('fog'); el.appendChild(h('span', 'qicon', '+')); }
+        else if (n.status === 'super_node') {
+          el.classList.add('super');
+          var sinfo = SUBSYSTEMS[n.id];
+          if (sinfo && !sinfo.ready) el.classList.add('unready');
+          el.appendChild(subsystemThumb(n));
+          el.addEventListener('dblclick', function (ev) { ev.stopPropagation(); enterScope(n.id); });
+        } else {
+          var dot = h('span', 'dot'); dot.style.setProperty('--c', FAM[famFor(roleOf(n))].dot); el.appendChild(dot);
+        }
+        el.appendChild(h('span', 'label', displayLabel(n)));
+        if (n.status === 'solid') {
+          var st0 = stateOf(n.id);
+          if (st0.impl !== 'planned' || st0.verify !== 'none') {
+            var pillText = IMPL_TEXT[st0.impl] + (st0.verify !== 'none' ? ' · ' + VERIFY_TEXT[st0.verify] : '');
+            el.appendChild(h('span', 'impl-pill ' + st0.impl, pillText));
+          }
+        } else if (n.status === 'super_node') {
+          var lv = leavesOf(n), nb = lv.filter(function (c) { return stateOf(c.id).impl === 'built'; }).length;
+          if (nb) el.appendChild(h('span', 'impl-pill' + (nb === lv.length ? ' built' : ' building'), nb + '/' + lv.length + ' 已实现'));
+          else {
+            // Not implemented yet: show how far the inside has been decided instead.
+            var kids = (n.children || []).filter(function (c) { return c.status !== 'fog'; });
+            var settled = kids.filter(function (c) { return c.status === 'solid' || c.status === 'super_node'; }).length;
+            var ready = !!(SUBSYSTEMS[n.id] && SUBSYSTEMS[n.id].ready);
+            el.appendChild(h('span', 'impl-pill' + (ready ? ' built' : ''), (ready ? '已贯通 · ' : '已确定 ') + settled + '/' + kids.length));
+          }
+        }
+        if (id === nextFocus) el.appendChild(h('span', 'next-pill', '下一个决定'));
+        el.title = displayLabel(n) + (n.spec ? '\n' + n.spec : '') + (n.status === 'super_node' ? '\n（双击进入子系统）' : '');
+      }
+      el.addEventListener('click', function (ev) { ev.stopPropagation(); select(id); });
+      el.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(id); } });
+      el.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
+      nodesLayer.appendChild(el);
+      nodeEls.set(id, el);
+    }
+
+    if (hasSeed) makeNode('__seed__', null, 'seed');
+    bPorts.in.forEach(function (p) { makeNode(p.id, p, 'boundary'); });
+    bPorts.out.forEach(function (p) { makeNode(p.id, p, 'boundary'); });
+    nodes.forEach(function (n) { makeNode(n.id, n); });
+
+    edgeEls = [];
+
+    // Edge routing that steers around node boxes: try the layout's own path
+    // first, then detour lanes (pipeline) or stronger bends (star / ring), and
+    // keep whichever candidate crosses the fewest other nodes.
+    var probe = sv('path', { d: 'M0,0', fill: 'none' });
+    probe.style.visibility = 'hidden';
+    svg.appendChild(probe);
+    function crossedBoxes(d, skip) {
+      probe.setAttribute('d', d);
+      var len = probe.getTotalLength(), hit = new Set();
+      for (var t = 8; t < len - 8; t += 9) {
+        var pt = probe.getPointAtLength(t);
+        boxes.forEach(function (b, id) {
+          if (hit.has(id) || skip.indexOf(id) >= 0) return;
+          if (pt.x > b.x - 5 && pt.x < b.x + b.w + 5 && pt.y > b.y - 5 && pt.y < b.y + b.h + 5) hit.add(id);
+        });
+      }
+      return hit;
+    }
+    function routeEdge(fromId, toId, opts) {
+      opts = opts || {};
+      if (opts.grid) return orthoPath(opts.grid);
+      var a = boxes.get(fromId), b = boxes.get(toId);
+      var base = sidePath(a, b, opts);
+      if (opts.feedback && curLayout === 'pipeline') return base;   // feedback lanes already run below everything
+      var skip = [fromId, toId];
+      var hit = crossedBoxes(base.d, skip);
+      if (!hit.size) return base;
+      var best = base, bestN = hit.size, cands = [];
+      var ax = a.x + a.w, ay = a.y + a.h / 2, bx = b.x, by = b.y + b.h / 2;
+      if (curLayout === 'pipeline' && !opts.reversePair && bx - ax > 24) {
+        var obs = Array.from(hit).map(function (id) { return boxes.get(id); });
+        var x0 = Math.max(ax + 20, Math.min.apply(null, obs.map(function (o) { return o.x; })) - 26);
+        var x1 = Math.min(bx - 20, Math.max.apply(null, obs.map(function (o) { return o.x + o.w; })) + 26);
+        var top = Math.min.apply(null, obs.map(function (o) { return o.y; })) - 30;
+        var bot = Math.max.apply(null, obs.map(function (o) { return o.y + o.h; })) + 30;
+        var mid = (ay + by) / 2;
+        [top, bot].sort(function (p1, p2) { return Math.abs(p1 - mid) - Math.abs(p2 - mid); }).forEach(function (lane) {
+          var pts = [{ x: ax, y: ay }];
+          if (x1 > x0) pts.push({ x: x0, y: lane }, { x: x1, y: lane });
+          else pts.push({ x: (ax + bx) / 2, y: lane });
+          pts.push({ x: bx, y: by });
+          cands.push({ d: smoothThrough(pts), gap: base.gap });
+        });
+      } else {
+        [70, -70, 140, -140, 210, -210].forEach(function (bend) { cands.push(curvedBetween(a, b, bend)); });
+      }
+      for (var i = 0; i < cands.length && bestN; i++) {
+        var n = crossedBoxes(cands[i].d, skip).size;
+        if (n < bestN) { best = cands[i]; bestN = n; }
+      }
+      return best;
+    }
+
+    function addEdge(path, cls, meta) {
+      var p = sv('path', { d: path.d, 'class': 'edge ' + cls });
+      var isFogLink = cls.indexOf('foglink') >= 0;
+      var isBidir = meta && meta.kind === 'bidirectional';
+      var isFeedback = meta && meta.kind === 'feedback';
+      var marker = (isFogLink || (meta && meta.noArrow)) ? '' : (cls.indexOf('pending') >= 0 ? 'url(#arrow-pending)' : (isFeedback ? 'url(#arrow-feedback)' : 'url(#arrow)'));
+      if (marker) {
+        p.setAttribute('marker-end', marker);
+        if (isBidir) p.setAttribute('marker-start', marker);
+      }
+      svg.appendChild(p);
+      var rec = { el: p, cls: cls, marker: marker, bidir: isBidir, feedback: isFeedback, dots: [], meta: meta, gap: path.gap, fog: isFogLink };
+      if (!isFogLink && cls.indexOf('boundarylink') < 0 && !/\bdep\b/.test(cls)) {
+        var len = p.getTotalLength();
+        [Math.min(11, len * 0.2), Math.max(len - 20, len * 0.7)].forEach(function (at) {
+          var pt = p.getPointAtLength(at);
+          var dot = sv('circle', { cx: pt.x, cy: pt.y, r: 3.4, 'class': 'edot' + (isFeedback ? ' feedback' : '') });
+          svg.appendChild(dot); rec.dots.push(dot);
+        });
+      }
+      edgeEls.push(rec);
+      return rec;
+    }
+
+    // Seed edges: attach to zero-indegree nodes, else entry/hub anchor so rings & stars never orphan IDEA.
+    if (hasSeed) {
+      var seedTargets = [];
+      if (curTopology === 'star') {
+        var hNode = active.find(function (n) { return n.role === 'hub'; }) || active[0];
+        if (hNode) seedTargets = [hNode];
+      } else if (curTopology === 'ring') {
+        var eNode = active.find(function (n) { return n.role === 'entry'; }) || active[0];
+        if (eNode) seedTargets = [eNode];
+      } else {
+        seedTargets = active.filter(function (n) {
+          return !aEdges.some(function (e) { return e.to === n.id && e.kind !== 'feedback'; });
+        });
+        if (!seedTargets.length && active.length) seedTargets = [active[0]];
+      }
+      seedTargets.forEach(function (n) {
+        var onSkel = skeleton && skeleton[0] === n.id;
+        addEdge(routeEdge('__seed__', n.id), onSkel ? 'skeleton' : '', { from: '__seed__', to: n.id, contract: '', kind: 'primary' });
+      });
+    }
+
+    // Boundary port links when inside a subsystem
+    var entryIds = (curContainer.entry_children || []).filter(function (id) { return boxes.has(id); });
+    if (!entryIds.length && active.length) entryIds = [active[0].id];
+    var exitIds = (curContainer.exit_children || []).filter(function (id) { return boxes.has(id); });
+    if (!exitIds.length && active.length) exitIds = [active[active.length - 1].id];
+    if (curLayout === 'grid' && gridBus && (bPorts.in.length || bPorts.out.length)) {
+      var busLink = function (pts, meta) { addEdge(orthoPath(pts), 'boundarylink', meta); };
+      [['in', gridBus.inX, entryIds, gridBus.enter], ['out', gridBus.outX, exitIds, gridBus.leave]].forEach(function (side) {
+        var ports = bPorts[side[0]], bx = side[1];
+        if (!ports.length) return;
+        // A piece lights up with every node whose path runs through it: each port reaches each entry (or exit) via the bus.
+        var portIds = ports.map(function (p) { return p.id; });
+        var stops = [];   // where each port and each entry (or exit) meets the bus
+        ports.forEach(function (p) {
+          var b = boxes.get(p.id), py = b.y + b.h / 2;
+          stops.push({ y: py, id: p.id, port: true });
+          var edge = side[0] === 'in' ? b.x + b.w : b.x;
+          if (side[0] === 'in') busLink([{ x: edge, y: py }, { x: bx, y: py }], { from: p.id, to: entryIds[0], contract: p.contract, kind: 'primary', noArrow: true, rel: [p.id].concat(side[2]) });
+          else busLink([{ x: bx, y: py }, { x: edge, y: py }], { from: exitIds[0], to: p.id, contract: p.contract, kind: 'primary', rel: [p.id].concat(side[2]) });
+          if (p.contract && p.contract !== 'TBD') {
+            gridLabels.set(side[0] === 'in' ? p.id + '\u0000' + entryIds[0] : exitIds[0] + '\u0000' + p.id,
+              { x: (edge + bx) / 2, y: py, w: chipW(p.contract) });
+          }
+        });
+        side[2].forEach(function (id) {
+          var pts = side[3].call(gridBus, id);
+          if (!pts) return;
+          stops.push({ y: side[0] === 'in' ? pts[0].y : pts[pts.length - 1].y, id: id });
+          busLink(pts, side[0] === 'in' ? { from: ports[0].id, to: id, kind: 'primary', rel: portIds.concat(id) } : { from: id, to: ports[0].id, kind: 'primary', noArrow: true, rel: portIds.concat(id) });
+        });
+        // The bus is cut at every stop; a piece lights up only for port/node pairs whose run along the bus covers it.
+        var ys = stops.map(function (t) { return t.y; }).sort(function (a, b) { return a - b; })
+          .filter(function (v, i, a) { return i === 0 || v - a[i - 1] > 0.5; });
+        for (var k = 0; k + 1 < ys.length; k++) {
+          var lo = ys[k], hi = ys[k + 1], on = new Set();
+          stops.forEach(function (pt) {
+            if (!pt.port) return;
+            stops.forEach(function (nd) {
+              if (nd.port) return;
+              if (Math.min(pt.y, nd.y) <= lo + 0.5 && Math.max(pt.y, nd.y) >= hi - 0.5) { on.add(pt.id); on.add(nd.id); }
+            });
+          });
+          if (on.size) addEdge({ d: 'M' + bx + ',' + lo + ' L' + bx + ',' + hi, gap: 120 }, 'boundarylink', { kind: 'primary', noArrow: true, rel: Array.from(on) });
+        }
+      });
+    } else {
+    bPorts.in.forEach(function (p) {
+      entryIds.forEach(function (eid) {
+        addEdge(routeEdge(p.id, eid), 'boundarylink', { from: p.id, to: eid, contract: p.contract, kind: 'primary' });
+      });
+    });
+    bPorts.out.forEach(function (p) {
+      exitIds.forEach(function (xid) {
+        addEdge(routeEdge(xid, p.id), 'boundarylink', { from: xid, to: p.id, contract: p.contract, kind: 'primary' });
+      });
+    });
+    }
+
+    // Graph edges
+    var pairSet = new Set(edges.map(function (e) { return e.from + '\u0000' + e.to; }));
+    var fbIdx = 0;
+    edges.forEach(function (e) {
+      var key = e.from + '\u0000' + e.to;
+      if (fogLinkedEdge.has(key)) return;
+      var A = byId.get(e.from), B = byId.get(e.to);
+      var clsList = [];
+      if (isFog(A) || isFog(B)) clsList.push('foglink');
+      else if (A.status === 'hole' || B.status === 'hole') clsList.push('pending');
+      else if (skelEdges.has(key)) clsList.push('skeleton');
+      if (e.kind === 'feedback') clsList.push('feedback');
+      if (e.kind === 'bidirectional') clsList.push('bidir');
+      if (e.dep) clsList.push('dep');
+      var hasReverse = pairSet.has(e.to + '\u0000' + e.from);
+      var laneY = bandBottom + dy + 56 + (fbIdx * 36);
+      if (e.kind === 'feedback') fbIdx++;
+      addEdge(
+        routeEdge(e.from, e.to, { feedback: e.kind === 'feedback', reversePair: hasReverse, laneY: laneY, route: edgeRoutes.get(key), grid: gridPts.get(key) }),
+        clsList.join(' '),
+        e
+      );
+    });
+
+    fogLinks.forEach(function (l) {
+      var fb = boxes.get(l.fog), d;
+      if (l.side === 'below') d = vPath(l.ax, l.ay, fb.x + fb.w / 2, fb.y - 2);
+      else d = vPath(fb.x + fb.w / 2, fb.y + fb.h, l.ax, l.ay);
+      var meta = l.link.kind === 'node'
+        ? edges.filter(function (e) { return (e.from === l.fog && e.to === l.link.id) || (e.to === l.fog && e.from === l.link.id); })[0]
+        : { from: l.fog, to: '__group__', contract: '', kind: 'primary' };
+      addEdge({ d: d, gap: 150 }, 'foglink', meta);
+    });
+    probe.remove();
+
+    renderBadges();
+    if (!keepSelection || !boxes.has(state.selected)) state.selected = null;
+    matches = null;
+    document.getElementById('search').value = '';
+    document.getElementById('searchCount').textContent = '';
+    applyView();
+    renderPanel();
+    fit();
+  }
+
+  function enterScope(superId) {
+    var sn = ALL_BY_ID.get(superId);
+    if (!sn || sn.status !== 'super_node') return;
+    // Build full stack from root down to superId
+    var stack = [];
+    var cur = superId;
+    while (cur) { stack.unshift(cur); cur = PARENT_OF.get(cur); }
+    state.scopeStack = stack;
+    state.selected = null;
+    renderScope(false);
+  }
+  function jumpStack(depth) {
+    state.scopeStack = state.scopeStack.slice(0, depth);
+    state.selected = null;
+    renderScope(false);
+  }
+
+  function renderBadges() {
+    badges.textContent = '';
+    if (state.scopeStack.length) {
+      var rootBtn = h('button', 'badge crumb', '⌂ 全局 (' + (TOPO_TEXT[(DATA && DATA.topology) || 'pipeline'] || '流水线') + ')');
+      rootBtn.type = 'button';
+      rootBtn.addEventListener('click', function () { jumpStack(0); });
+      badges.appendChild(rootBtn);
+      state.scopeStack.forEach(function (sid, i) {
+        var sn = ALL_BY_ID.get(sid);
+        var st = (SUBSYSTEMS[sid] && SUBSYSTEMS[sid].topology) || (sn && sn.topology) || 'pipeline';
+        var b = h('button', 'badge crumb', '› ' + (sn ? displayLabel(sn) : sid) + ' (' + (TOPO_TEXT[st] || st) + ')');
+        b.type = 'button';
+        b.addEventListener('click', function () { jumpStack(i + 1); });
+        badges.appendChild(b);
+      });
+    } else {
+      badges.appendChild(h('span', 'badge info', '拓扑 ' + (TOPO_TEXT[curTopology] || curTopology) + (CFG.preset ? ' · ' + CFG.preset : '')));
+    }
+
+    var holeCount = nodes.filter(function (x) { return x.status === 'hole'; }).length;
+    var solidCount = nodes.filter(function (x) { return x.status === 'solid'; }).length;
+    if (skeleton) {
+      var skLabel = curTopology === 'ring' ? '闭环已贯通' : (curTopology === 'star' ? '星形中枢已贯通' : '最小闭环已贯通');
+      badges.appendChild(h('span', 'badge ok', '✓ ' + skLabel + ' · ' + skeleton.length + ' 节点'));
+    }
+    if (nextFocus) {
+      var nb2 = h('button', 'badge next', '→ 下一个决定：' + trunc(displayLabel(byId.get(nextFocus)), 12)); nb2.type = 'button';
+      nb2.addEventListener('click', function () { select(nextFocus, { center: true, force: true }); });
+      badges.appendChild(nb2);
+    }
+    if (holeCount > LIMITS.holes) badges.appendChild(h('span', 'badge warn', '⚠ 待定节点 ' + holeCount + ' / 上限 ' + LIMITS.holes));
+    if (solidCount > LIMITS.solids) badges.appendChild(h('span', 'badge warn', '⚠ 已确定节点 ' + solidCount + ' > ' + LIMITS.solids + '，建议折叠'));
+    curWarnings.forEach(function (w) {
+      if (w.indexOf('CHAIN_TOO_LONG') >= 0) badges.appendChild(h('span', 'badge warn', '⚠ 链长超限'));
+      else if (w.indexOf('HUB_OVERLOADED') >= 0) badges.appendChild(h('span', 'badge warn', '⚠ 中枢过载'));
+      else if (w.indexOf('CYCLE_TOO_LONG') >= 0) badges.appendChild(h('span', 'badge warn', '⚠ 闭环过长'));
+    });
+  }
+
+  // ------------------------------------------------------- selection & chips
+  function touches(r, id) {
+    return !!(r.meta && id && (r.meta.from === id || r.meta.to === id || (r.meta.rel && r.meta.rel.indexOf(id) >= 0)));
+  }
+  function neighbours(id) {
+    var s = new Set([id]);
+    edgeEls.forEach(function (r) {
+      if (!touches(r, id)) return;
+      // On a bus, a node reaches the ports and a port reaches the nodes; siblings on the bus are not neighbours.
+      var port = function (x) { return x.indexOf('__b') === 0; };
+      if (r.meta.rel) r.meta.rel.forEach(function (x) { if (port(x) !== port(id)) s.add(x); });
+      else { s.add(r.meta.from); s.add(r.meta.to); }
+    });
+    return s;
+  }
+  function visible(id) { var n = byId.get(id); return !n || state.showFog || !isFog(n); }
+
+  function renderChips() {
+    chipsLayer.textContent = '';
+    edgeEls.forEach(function (r) {
+      if (r.fog || !r.meta || !r.meta.contract || r.meta.contract === 'TBD') return;
+      var hot = touches(r, state.selected);
+      if (!hot && !state.showContracts) return;
+      var at = gridLabels.get(r.meta.from + '\u0000' + r.meta.to), pt;
+      if (!at) { var len = r.el.getTotalLength(); pt = r.el.getPointAtLength(len / 2); }
+      var chip = h('div', 'chip' + (hot ? ' hot' : '') + (r.feedback ? ' feedback' : ''), r.meta.contract);
+      chip.title = r.meta.from + (r.bidir ? ' ↔ ' : ' → ') + r.meta.to + '\n' + r.meta.contract;
+      chip.style.left = (at ? at.x : pt.x) + 'px'; chip.style.top = (at ? at.y : pt.y) + 'px';
+      chip.style.maxWidth = (at ? at.w : Math.max(70, Math.min(170, r.gap - 10))) + 'px';
+      if (at) chip.style.webkitLineClamp = String(CHIP_LINES);
+      chipsLayer.appendChild(chip);
+    });
+  }
+
+  function applyView() {
+    document.body.classList.toggle('hide-fog', !state.showFog);
+    var nb = state.selected ? neighbours(state.selected) : null;
+    nodeEls.forEach(function (el, nid) {
+      var isMatch = !!matches && matches.has(nid);
+      el.classList.toggle('selected', nid === state.selected);
+      el.classList.toggle('match', isMatch && nid !== state.selected);
+      var dim = matches ? !isMatch && nid !== state.selected : (!!nb && !nb.has(nid));
+      el.classList.toggle('dim', dim);
+    });
+    groups.forEach(function (g) {
+      var on = matches ? g.members.some(function (m) { return matches.has(m); }) : (!nb || g.members.some(function (m) { return nb.has(m); }));
+      g.el.classList.toggle('dim', !on);
+    });
+    edgeEls.forEach(function (r) {
+      var hot = touches(r, state.selected);
+      var dim = matches ? true : (!!state.selected && !hot);
+      r.el.classList.toggle('hot', hot);
+      r.el.classList.toggle('dim', dim && !hot);
+      r.dots.forEach(function (d) { d.classList.toggle('dim', dim && !hot); });
+      if (r.marker) {
+        var mk = hot ? 'url(#arrow-hot)' : r.marker;
+        r.el.setAttribute('marker-end', mk);
+        if (r.bidir) r.el.setAttribute('marker-start', mk);
+      }
+    });
+    document.getElementById('btnFog').setAttribute('aria-pressed', String(state.showFog));
+    document.getElementById('btnContracts').setAttribute('aria-pressed', String(state.showContracts));
+    renderChips();
+  }
+
+  function setHash(id) {
+    try {
+      var url = location.pathname + location.search + (id && id.indexOf('__') !== 0 ? '#' + encodeURIComponent(id) : '');
+      history.replaceState(null, '', url);
+    } catch (e) {}
+  }
+  function select(id, opts) {
+    if (id && !boxes.has(id)) id = null;
+    if (id && !visible(id)) { state.showFog = true; }
+    state.selected = id;
+    applyView();
+    renderPanel();
+    setHash(id);
+    if (id && opts && opts.center) centerOn(id, opts.force);
+  }
+
+  // ------------------------------------------------------------ panel
+  function section(titleText) { var s = h('div', 'sec'); s.appendChild(h('h4', null, titleText)); panel.appendChild(s); return s; }
+  function listOrEmpty(sec, items, emptyText) {
+    if (!items || !items.length) { sec.appendChild(h('div', 'empty', emptyText)); return; }
+    var ul = h('ul', 'plain');
+    items.forEach(function (t) { ul.appendChild(h('li', null, t)); });
+    sec.appendChild(ul);
+  }
+  function nameOf(id) {
+    if (id === '__seed__') return '初始想法';
+    var n = byId.get(id) || ALL_BY_ID.get(id);
+    return n ? displayLabel(n) : id;
+  }
+  function jumpButton(id, head, body, extraCls) {
+    var b = h('button', 'crow' + (extraCls ? ' ' + extraCls : '')); b.type = 'button';
+    b.appendChild(h('span', 'from', head));
+    b.appendChild(document.createTextNode(body));
+    b.addEventListener('click', function () { select(id, { center: true }); });
+    return b;
+  }
+  function contractRows(sec, list, dir) {
+    if (!list.length) { sec.appendChild(h('div', 'empty', dir === 'in' ? '无 · 起始边界' : '无 · 最终交付')); return; }
+    var rows = h('div', 'rows');
+    list.forEach(function (e) {
+      var other = e.kind === 'bidirectional' ? (e.from === state.selected ? e.to : e.from) : (dir === 'in' ? e.from : e.to);
+      var prefix = e.kind === 'bidirectional' ? '↔ ' : (e.kind === 'feedback' ? (dir === 'in' ? '↺ ' : '↻ ') : (dir === 'in' ? '← ' : '→ '));
+      rows.appendChild(jumpButton(other, prefix + nameOf(other) + (e.kind !== 'primary' ? ' [' + e.kind + ']' : ''),
+        e.contract && e.contract !== 'TBD' ? e.contract : 'TBD · 契约待定'));
+    });
+    sec.appendChild(rows);
+  }
+  function copyText(text, btn) {
+    function done(ok) { var t = btn.textContent; btn.textContent = ok ? '已复制' : '复制失败'; setTimeout(function () { btn.textContent = t; }, 1200); }
+    function fallback() {
+      var ta = h('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+      ta.remove(); done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    else fallback();
+  }
+  function commandsFor(n) {
+    var id = shq(n.id);
+    var inFlag = currentScopeId() ? ' --in ' + shq(currentScopeId()) : '';
+    switch (n.status) {
+      case 'hole': return [
+        ['python3 .arch/scripts/arch_cli.py focus --node ' + id + inFlag, '围绕该节点给出局部切片'],
+        ['python3 .arch/scripts/arch_cli.py collapse --node ' + id + ' --label "" --spec ""' + inFlag, '确定方案后锁定为实现规范'],
+        ['python3 .arch/scripts/arch_cli.py promote --node ' + id + ' --topology star' + inFlag, '升级为带独立拓扑的子系统'],
+        ['python3 .arch/scripts/arch_cli.py deactivate --node ' + id + ' --reason ""' + inFlag, '这一轮先不做：移入储备区'],
+      ];
+      case 'fog': return [['python3 .arch/scripts/arch_cli.py activate --node ' + id + ' --after "" --contract ""' + inFlag, '从储备区接回主线，成为待定节点']];
+      case 'super_node': return [
+        ['python3 .arch/scripts/arch_cli.py focus --in ' + id, '进入子系统作用域查看内部切片'],
+        ['python3 .arch/scripts/arch_cli.py unfold --node ' + id + inFlag, '展开模块，恢复子节点到当前层'],
+      ];
+      default: return [
+        ['python3 .arch/scripts/arch_cli.py export-task --node ' + id + inFlag, '导出编码任务卡，交给子代理实现'],
+        ['python3 .arch/scripts/arch_cli.py promote --node ' + id + ' --topology ring' + inFlag, '向下拆解为子系统'],
+        ['python3 .arch/scripts/arch_cli.py reset-node --node ' + id + ' --reason ""' + inFlag, '实现踩坑时退回待定，并记录原因'],
+      ];
+    }
+  }
+
+  function renderPanel() {
+    panel.textContent = '';
+    var n = state.selected && state.selected.indexOf('__') !== 0 ? byId.get(state.selected) : null;
+    var scopeId = currentScopeId();
+    var head = h('div', 'p-head');
+    head.appendChild(h('span', 'p-kicker', n ? '节点详情' : (scopeId ? '子系统概览' : '项目概览')));
+    if (n) {
+      var back = h('button', 'btn small', '← 概览'); back.type = 'button';
+      back.addEventListener('click', function () { select(null); });
+      head.appendChild(back);
+    } else if (scopeId) {
+      var up = h('button', 'btn small', '↑ 返回上层'); up.type = 'button';
+      up.addEventListener('click', function () { jumpStack(state.scopeStack.length - 1); });
+      head.appendChild(up);
+    }
+    panel.appendChild(head);
+
+    if (n) {
+      var t = tagFor(n);
+      var tg = h('span', 'tag static', t.text); tg.style.setProperty('--t', t.bg);
+      var wrap = h('div'); wrap.style.marginTop = '14px'; wrap.appendChild(tg); panel.appendChild(wrap);
+      panel.appendChild(h('div', 'p-title', displayLabel(n)));
+      var idRow = h('div', 'p-id'); idRow.appendChild(h('span', null, 'id: ' + n.id));
+      var cp = h('button', 'btn small', '复制 ID'); cp.type = 'button';
+      cp.addEventListener('click', function () { copyText(n.id, cp); });
+      idRow.appendChild(cp);
+      if (n.status === 'super_node') {
+        var drill = h('button', 'btn small primary', '进入子系统 →'); drill.type = 'button';
+        drill.addEventListener('click', function () { enterScope(n.id); });
+        idRow.appendChild(drill);
+      }
+      panel.appendChild(idRow);
+
+      var info = [STATUS_TEXT[n.status] || n.status, '类型 ' + (n.type || 'port')];
+      if (n.role) info.push('角色 ' + n.role);
+      if (n.stage) info.push('阶段 ' + n.stage);
+      if (n.status === 'super_node') {
+        var sm = SUBSYSTEMS[n.id] || {};
+        info.push('子系统拓扑 ' + (sm.topology || n.topology || 'pipeline') + ' · ' + (sm.ready ? '已贯通' : '未贯通'));
+      }
+      if (n.id === nextFocus) info.push('→ 引擎建议的下一个决定');
+      if (skeleton && skeleton.indexOf(n.id) >= 0) info.push('✓ 位于最小闭环上');
+      section('状态').appendChild(h('div', 'box mono', info.join('\n')));
+      section('规范 · SPEC').appendChild(h('div', 'box', n.spec || '无描述'));
+      if (n.status === 'super_node') {
+        var kids = section('子系统节点 · ' + childCount(n));
+        listOrEmpty(kids, (n.children || []).map(function (ch) { return displayLabel(ch) + '（' + ch.id + ' · ' + ch.status + '）'; }), '无');
+      }
+      contractRows(section('输入契约 · IN'), edges.filter(function (e) { return e.to === n.id || (e.kind === 'bidirectional' && e.from === n.id); }), 'in');
+      contractRows(section('输出契约 · OUT'), edges.filter(function (e) { return e.from === n.id || (e.kind === 'bidirectional' && e.to === n.id); }), 'out');
+      if (n.status === 'super_node') {
+        var lv2 = leavesOf(n);
+        var nb2 = lv2.filter(function (c) { return stateOf(c.id).impl === 'built'; }).length;
+        section('实现进度').appendChild(h('div', 'box mono', nb2 + ' / ' + lv2.length + ' 个子节点已实现'));
+      } else {
+        var st = stateOf(n.id);
+        var stLines = ['实现：' + IMPL_TEXT[st.impl], '验证：' + VERIFY_TEXT[st.verify] + (st.date ? '（' + st.date + '）' : '')];
+        st.files.forEach(function (f) { stLines.push('📁 ' + f); });
+        if (!st.files.length) stLines.push('未绑定源码');
+        if (n.last_tag) stLines.push('🏷 ' + n.last_tag);
+        st.refs.forEach(function (r) { stLines.push('🔗 ' + r); });
+        section('实现与验证').appendChild(h('div', 'box mono', stLines.join('\n')));
+      }
+      if (RECORDS.enabled) {
+        var ids = [n.id].concat(n.stage ? [n.stage] : []).concat(leavesOf(n).map(function (c) { return c.id; }));
+        var rel = (RECORDS.facts || []).filter(function (f) { return f.scope.indexOf('global') < 0 && scopeHit(f.scope, ids); }).map(function (f) { return f.line; })
+          .concat((RECORDS.graveyard || []).filter(function (g) { return ids.indexOf(g.node) >= 0; }).map(function (g) { return g.line; }));
+        listOrEmpty(section('相关事实与墓志'), rel, '暂无');
+        var ops = (RECORDS.open_items || []).filter(function (o) { return scopeHit(o.scope, ids); })
+          .map(function (o) { return '[' + o.id + '] ' + o.question + (o.blocking ? '（卡开发）' : ''); });
+        if (ops.length) listOrEmpty(section('待办项'), ops, '');
+      }
+      var cs = section('接下来可以');
+      commandsFor(n).forEach(function (c) {
+        var row = h('div', 'cmd'); row.appendChild(h('code', null, c[0]));
+        var b = h('button', 'btn small', '复制'); b.type = 'button';
+        b.addEventListener('click', function () { copyText(c[0], b); });
+        row.appendChild(b); cs.appendChild(row); cs.appendChild(h('div', 'note', c[1]));
+      });
+      return;
+    }
+
+    panel.appendChild(h('div', 'p-title', scopeId ? displayLabel(curContainer) : title));
+    if (scopeId && curContainer.spec) panel.appendChild(h('div', 'box', curContainer.spec));
+    else if (!scopeId && seedText && seedText !== title) panel.appendChild(h('div', 'box', seedText));
+
+    var metaInfo = [
+      '拓扑：' + curTopology + '（' + (TOPO_TEXT[curTopology] || curTopology) + '）',
+      '预设：' + (CFG.preset || 'standard') + ' · 深度上限 ' + (CFG.max_depth || 2) + ' · 链长上限 ' + (CFG.max_chain_len || 6)
+    ];
+    section('拓扑与预设 · PRESET').appendChild(h('div', 'box mono', metaInfo.join('\n')));
+
+    var counts = { solid: 0, hole: 0, fog: 0 };
+    nodes.forEach(function (x) { if (x.status === 'super_node') counts.solid++; else if (counts[x.status] != null) counts[x.status]++; });
+    var stats = h('div', 'stats');
+    [['solid', '已确定', '#a8e2c0'], ['hole', '待定', '#f8d877'], ['fog', '储备', '#dcd6ee']].forEach(function (s) {
+      var c2 = h('div', 'stat'); c2.style.background = s[2];
+      c2.appendChild(h('b', null, counts[s[0]])); c2.appendChild(h('span', null, s[1]));
+      stats.appendChild(c2);
+    });
+    section('节点统计 · STEP ' + (ROOT_GRAPH.step || 0)).appendChild(stats);
+
+    if (nextFocus) {
+      var nf = byId.get(nextFocus);
+      section('下一个要决定的').appendChild(jumpButton(nextFocus, '待定 · ' + nextFocus, displayLabel(nf) + (nf.spec ? '：' + nf.spec : ''), 'next'));
+    }
+
+    var skS = section('最小闭环 · WALKING SKELETON');
+    if (skeleton) {
+      var skText = curTopology === 'star'
+        ? (skeleton.length === 1 ? nameOf(skeleton[0]) : nameOf(skeleton[0]) + ' ↔ [' + skeleton.slice(1).map(nameOf).join(', ') + ']')
+        : skeleton.map(nameOf).join('  →  ');
+      skS.appendChild(h('div', 'box chain', skText));
+    } else {
+      skS.appendChild(h('div', 'empty', '尚未贯通：当前作用域还没有不含待定节点的可运行骨架。'));
+    }
+
+    var progress = { built: 0, building: 0, planned: 0 }, verified = 0, decided = 0;
+    nodes.forEach(function (x) {
+      var pool = x.status === 'super_node' ? leavesOf(x) : [x];
+      pool.forEach(function (c) {
+        if (c.status !== 'solid') return;
+        decided++;
+        var sc = stateOf(c.id); progress[sc.impl]++;
+        if (sc.verify !== 'none') verified++;
+      });
+    });
+    var pstats = h('div', 'stats');
+    [['built', '已实现', '#a8e2c0'], ['building', '实现中', '#f8d877'], ['planned', '未实现', '#e9e4da']].forEach(function (s) {
+      var c3 = h('div', 'stat'); c3.style.background = s[2];
+      c3.appendChild(h('b', null, progress[s[0]])); c3.appendChild(h('span', null, s[1]));
+      pstats.appendChild(c3);
+    });
+    var psec = section('实现进度 · ' + decided + ' 个已确定节点');
+    psec.appendChild(pstats);
+    psec.appendChild(h('div', 'note', '其中 ' + verified + ' 个做过验证（单测 / 接口 / 真机）。'));
+
+    if (RECORDS.enabled) {
+      var openItems = (RECORDS.open_items || []).slice().sort(function (a, b) { return (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0); });
+      listOrEmpty(section('待办项 · OPEN ' + openItems.length), openItems.map(function (o) {
+        return '[' + o.id + '] ' + o.question + '（' + (o.scope || ['global']).join(', ') + (o.blocking ? ' · 卡开发' : '') + '）';
+      }), '暂无');
+      if (RECORDS.legacy_open) section('未分类遗留').appendChild(h('div', 'note', RECORDS.legacy_open + ' 条迁移遗留记录待人工处理：arch legacy list'));
+    }
+    var scoped = RECORDS.enabled ? (RECORDS.facts || []).filter(function (f) { return f.scope.indexOf('global') < 0; }).length : 0;
+    listOrEmpty(section(RECORDS.enabled ? '全局事实 · GLOBAL' : '已验证事实 · GROUND TRUTH'), DATA && DATA.ground_truth, '暂无记录');
+    if (scoped) panel.lastChild.appendChild(h('div', 'note', '另有 ' + scoped + ' 条节点 / 阶段事实，见各节点详情。'));
+    listOrEmpty(section('踩坑记录 · GRAVEYARD'), DATA && DATA.graveyard, '暂无记录');
+
+    var ks = section('快捷键');
+    var keys = h('div', 'keys');
+    [['/', '搜索节点'], ['双击模块', '下钻进入子系统'], ['Backspace', '返回上一层'], ['← →', '沿连线走到上游 / 下游'], ['F', '适配视图'], ['Esc', '取消选择']].forEach(function (k) {
+      keys.appendChild(h('kbd', null, k[0])); keys.appendChild(h('span', null, k[1]));
+    });
+    ks.appendChild(keys);
+    if (DATA && DATA.generated_at) panel.appendChild(h('div', 'meta', '导出于 ' + DATA.generated_at));
+  }
+
+  // -------------------------------------------------------- pan/zoom
+  var vp = document.getElementById('viewport');
+  var view = { x: 0, y: 0, s: 1 };
+  var zoomPct = document.getElementById('zoomPct');
+  function apply() {
+    world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.s + ')';
+    vp.style.backgroundSize = (22 * view.s) + 'px ' + (22 * view.s) + 'px';
+    vp.style.backgroundPosition = view.x + 'px ' + view.y + 'px';
+    zoomPct.textContent = Math.round(view.s * 100) + '%';
+  }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function zoomAt(f, cx, cy) {
+    var ns = clamp(view.s * f, 0.3, 2.4), k = ns / view.s;
+    view.x = cx - (cx - view.x) * k; view.y = cy - (cy - view.y) * k; view.s = ns; apply();
+  }
+  function usableRect() {
+    var W = window.innerWidth, H = window.innerHeight, top = 0;
+    ['titlepill', 'badges', 'toolbar'].forEach(function (id) {
+      var r = document.getElementById(id).getBoundingClientRect();
+      if (r.height) top = Math.max(top, r.bottom);
+    });
+    var panelOpen = !panel.classList.contains('hidden');
+    if (W <= 760) {
+      var zr = document.getElementById('zoombar').getBoundingClientRect();
+      top = Math.max(top, zr.bottom);
+      var ph = panelOpen ? panel.getBoundingClientRect().height + 24 : 0;
+      return { x: 0, y: top + 8, w: W, h: Math.max(160, H - top - 8 - ph) };
+    }
+    var right = panelOpen ? 340 + 32 : 0;
+    return { x: 0, y: top + 8, w: W - right, h: H - top - 8 - 64 };
+  }
+  function stackHud() {
+    var W = window.innerWidth, ids = ['toolbar', 'badges', 'panel', 'zoombar'];
+    ids.forEach(function (id) { document.getElementById(id).style.top = ''; });
+    if (W > 1100) return;
+    var y = document.getElementById('titlepill').getBoundingClientRect().bottom + 12;
+    var tb = document.getElementById('toolbar'); tb.style.top = y + 'px'; y = tb.getBoundingClientRect().bottom + 12;
+    if (badges.childNodes.length) { badges.style.top = y + 'px'; y = badges.getBoundingClientRect().bottom + 12; }
+    if (W <= 760) document.getElementById('zoombar').style.top = y + 'px';
+    else panel.style.top = y + 'px';
+  }
+  function fit() {
+    stackHud();
+    var r = usableRect();
+    var s = clamp(Math.min(r.w / WORLD_W, r.h / WORLD_H), 0.3, 1.15);
+    view.s = s; view.x = r.x + (r.w - WORLD_W * s) / 2; view.y = r.y + (r.h - WORLD_H * s) / 2; apply();
+  }
+  function centerOn(id, force) {
+    var b = boxes.get(id); if (!b) return;
+    var r = usableRect();
+    if (force && view.s < 0.7) view.s = 0.85;
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    var sx = view.x + cx * view.s, sy = view.y + cy * view.s;
+    var inside = sx > r.x + 40 && sx < r.x + r.w - 40 && sy > r.y + 30 && sy < r.y + r.h - 30;
+    if (force || !inside) { view.x = r.x + r.w / 2 - cx * view.s; view.y = r.y + r.h / 2 - cy * view.s; apply(); }
+  }
+
+  vp.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+    else { view.x -= e.deltaX; view.y -= e.deltaY; apply(); }
+  }, { passive: false });
+  var drag = null;
+  vp.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
+    vp.setPointerCapture(e.pointerId); vp.classList.add('dragging');
+  });
+  vp.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var mx = e.clientX - drag.x, my = e.clientY - drag.y;
+    if (Math.abs(mx) + Math.abs(my) > 4) drag.moved = true;
+    view.x = drag.vx + mx; view.y = drag.vy + my; apply();
+  });
+  function endDrag() {
+    if (!drag) return;
+    if (!drag.moved && state.selected) select(null);
+    drag = null; vp.classList.remove('dragging');
+  }
+  vp.addEventListener('pointerup', endDrag);
+  vp.addEventListener('pointercancel', endDrag);
+
+  // ---------------------------------------------------------- search & controls
+  var searchEl = document.getElementById('search');
+  var searchCount = document.getElementById('searchCount');
+  function runSearch() {
+    var qy = searchEl.value.trim().toLowerCase();
+    state.query = qy;
+    if (!qy) { matches = null; searchCount.textContent = ''; applyView(); return; }
+    matches = new Set();
+    nodes.forEach(function (n) {
+      if (!visible(n.id)) return;
+      var hay = (displayLabel(n) + ' ' + n.id + ' ' + (n.spec || '') + ' ' + (n.stage || '') + ' ' + (n.type || '')).toLowerCase();
+      if (hay.indexOf(qy) >= 0) matches.add(n.id);
+    });
+    searchCount.textContent = matches.size + ' 个';
+    applyView();
+  }
+  function firstMatch() {
+    if (!matches || !matches.size) return null;
+    var list = Array.from(matches);
+    list.sort(function (a, b) { var A = boxes.get(a), B = boxes.get(b); return A.x - B.x || A.y - B.y; });
+    return list[0];
+  }
+  searchEl.addEventListener('input', runSearch);
+  searchEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { var m = firstMatch(); if (m) { clearSearch(); select(m, { center: true }); nodeEls.get(m).focus({ preventScroll: true }); } }
+    else if (e.key === 'Escape') { clearSearch(); searchEl.blur(); }
+    e.stopPropagation();
+  });
+  function clearSearch() { searchEl.value = ''; runSearch(); }
+
+  function navigable(id) { return id !== '__group__' && boxes.has(id) && visible(id); }
+  function stepAlong(dir) {
+    var id = state.selected;
+    if (!id) { var start = nextFocus || mainPath[0] || (nodes[0] && nodes[0].id); if (start) select(start, { center: true }); return; }
+    var cand = [];
+    edgeEls.forEach(function (r) {
+      if (!r.meta) return;
+      if (dir > 0 && r.meta.from === id && navigable(r.meta.to)) cand.push(r.meta.to);
+      if (dir < 0 && r.meta.to === id && navigable(r.meta.from)) cand.push(r.meta.from);
+    });
+    cand.sort(function (a, b) { return boxes.get(a).y - boxes.get(b).y || boxes.get(a).x - boxes.get(b).x; });
+    if (cand.length) select(cand[0], { center: true });
+  }
+  function stepStage(dir) {
+    var id = state.selected;
+    if (!id || id.indexOf('__') === 0) { stepAlong(1); return; }
+    var st = String(byId.get(id).stage || '').trim();
+    var peers = nodes.filter(function (n) { return String(n.stage || '').trim() === st && navigable(n.id); }).map(function (n) { return n.id; });
+    if (!st) peers = peers.filter(function (pid) { return Math.abs(boxes.get(pid).x - boxes.get(id).x) < 30 || pid === id; });
+    peers.sort(function (a, b) { var A = boxes.get(a), B = boxes.get(b); return A.y - B.y || A.x - B.x; });
+    var i = peers.indexOf(id);
+    if (peers.length > 1 && i >= 0) select(peers[(i + dir + peers.length) % peers.length], { center: true });
+  }
+  function centerZoom(f) { var r = usableRect(); zoomAt(f, r.x + r.w / 2, r.y + r.h / 2); }
+
+  document.addEventListener('keydown', function (e) {
+    var tag = e.target && e.target.tagName;
+    if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var handled = true;
+    if (e.key === '/') { searchEl.focus(); searchEl.select(); }
+    else if (e.key === 'Escape') { if (state.query) clearSearch(); else select(null); }
+    else if (e.key === 'Backspace' && state.scopeStack.length) { jumpStack(state.scopeStack.length - 1); }
+    else if (e.key === 'ArrowRight') stepAlong(1);
+    else if (e.key === 'ArrowLeft') stepAlong(-1);
+    else if (e.key === 'ArrowDown') stepStage(1);
+    else if (e.key === 'ArrowUp') stepStage(-1);
+    else if (e.key === 'f' || e.key === 'F') fit();
+    else if (e.key === '+' || e.key === '=') centerZoom(1.2);
+    else if (e.key === '-') centerZoom(1 / 1.2);
+    else handled = false;
+    if (handled) {
+      e.preventDefault();
+      if (/^Arrow/.test(e.key) && state.selected && nodeEls.get(state.selected)) nodeEls.get(state.selected).focus({ preventScroll: true });
+    }
+  });
+
+  document.getElementById('btnIn').addEventListener('click', function () { centerZoom(1.2); });
+  document.getElementById('btnOut').addEventListener('click', function () { centerZoom(1 / 1.2); });
+  document.getElementById('btnFit').addEventListener('click', fit);
+  document.getElementById('btnFog').addEventListener('click', function () {
+    state.showFog = !state.showFog;
+    if (!state.showFog && state.selected && !visible(state.selected)) { select(null); }
+    runSearch();
+  });
+  document.getElementById('btnContracts').addEventListener('click', function () { state.showContracts = !state.showContracts; applyView(); });
+  document.getElementById('btnPanel').addEventListener('click', function () {
+    panel.classList.toggle('hidden');
+    this.setAttribute('aria-pressed', String(!panel.classList.contains('hidden')));
+    fit();
+  });
+  document.getElementById('btnTheme').addEventListener('click', function () {
+    var dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('arch-grower-theme', root.dataset.theme); } catch (e) {}
+  });
+  var resizeT;
+  window.addEventListener('resize', function () { clearTimeout(resizeT); resizeT = setTimeout(fit, 120); });
+
+  function selectDeep(id) {
+    if (!id || !ALL_BY_ID.has(id)) return;
+    var parent = PARENT_OF.get(id);
+    if (parent !== (currentScopeId() || null)) {
+      if (parent) enterScope(parent);
+      else jumpStack(0);
+    }
+    select(id, { center: true, force: true });
+  }
+  function fromHash() {
+    var id = '';
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
+    return id && ALL_BY_ID.has(id) ? id : null;
+  }
+  window.addEventListener('hashchange', function () { var id = fromHash(); if (id && id !== state.selected) selectDeep(id); });
+
+  renderScope(false);
+  var initial = fromHash();
+  if (initial) selectDeep(initial);
+})();
+</script>
+</body>
+</html>

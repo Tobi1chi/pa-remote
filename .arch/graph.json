@@ -1,0 +1,177 @@
+{
+  "step": 12,
+  "topology": "star",
+  "nodes": [
+    {
+      "id": "edge_sidecar",
+      "label": "Go 远程边缘 Sidecar (Pion+Noise)",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "单二进制纯 Go 边车进程（CGO_ENABLED=0，基于 pion/webrtc v4），负责多路径自适应建连（LAN 直连 → WebRTC ICE P2P → 零知识中继兜底，支持 ICE renomination Wi-Fi/5G 平滑切换）、Noise_IK_25519_ChaChaPoly_SHA256 双向认证与端到端加密、冷控制面多路复用及按需热媒体面调度。仅经 0600 Unix Domain Socket 与 DSH 插件交互，不监听公网裸端口。",
+      "file_path": [
+        "sidecar/cmd/pa-remote-sidecar/main.go",
+        "sidecar/internal/edge/server.go",
+        "sidecar/internal/noise/noise.go",
+        "sidecar/internal/identity/identity.go",
+        "sidecar/internal/ipc/ipc.go"
+      ],
+      "last_tag": "",
+      "role": "hub",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      }
+    },
+    {
+      "id": "relay_bootstrap",
+      "label": "零知识云端引导与 TURN 兜底",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "极薄可插拔云端引导层，仅做匿名房间撮合（roomId = SHA-256(PK_host||salt)）、控制面 Noise 密文转发与短时 TURN 凭证签发。默认零运维部署于 Cloudflare Workers（Durable Objects + WebSocket Hibernation + 自定义域名）并调用 Cloudflare Realtime TURN（1 TB/月免费）；全程零知识：不持私钥与业务令牌，WebRTC SDP/ICE 封装在 Noise 密文内交换以杜绝 MITM。",
+      "file_path": [
+        "worker/src/index.ts",
+        "worker/src/room.ts",
+        "worker/wrangler.toml",
+        "sidecar/internal/relay/client.go"
+      ],
+      "last_tag": "",
+      "role": "spoke",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      }
+    },
+    {
+      "id": "dsh_plugin",
+      "label": "DSH 宿主插件与统一身份中枢",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "TypeScript Cordis 插件外壳（pa-remote），托管 Go sidecar 生命周期（Unix Socket 0600 + 一次性启动令牌 + Linux Pdeathsig/stdin EOF 防孤儿）、生成配对二维码（主机静态公钥指纹 + 一次性码 + 引导地址），并与 pa-imgateway-app 共享统一设备身份表；设备吊销或 4401 失效时同步踢断控制面、浏览器租约与通话媒体轨。",
+      "file_path": [
+        "src/dsh/plugin.ts",
+        "src/core/service.ts",
+        "src/core/http.ts",
+        "src/core/pair-store.ts",
+        "src/core/qr.ts",
+        "bin/pa-remote-pair.ts"
+      ],
+      "last_tag": "",
+      "role": "spoke",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      }
+    },
+    {
+      "id": "control_proxy",
+      "label": "冷控制面多路复用代理",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "常驻低功耗控制面通道（适配 Android 前台保活，不长挂重媒体 PeerConnection），将 Noise 加密多路复用可靠流透传至本地 DSH 宿主服务：pa-imgateway-app（/pa-app/* 对话/审批/文件）、看板/事件/记忆/采集聚合接口，以及来电与浏览器接管信令。",
+      "file_path": [
+        "sidecar/internal/control/proxy.go",
+        "src/core/mobile-dashboard.ts",
+        "src/core/mobile-sense.ts",
+        "src/core/http.ts"
+      ],
+      "last_tag": "",
+      "role": "spoke",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      },
+      "refs": [
+        "test/plugin.test.ts"
+      ]
+    },
+    {
+      "id": "browser_bridge",
+      "label": "浏览器观看与租约接管桥",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "按需拉起的热媒体通道，对接 pa-browser 与租约状态机。默认只读（服务端丢弃全部输入）；仅在工具停稳于步骤边界并授予设备+任务+窗口级租约后经 DataChannel 放行触摸/键入/验证码，断线或交还瞬间撤销写权并通知续跑。短期先经 DataChannel 复用只读 RFB/租约验收，终期由 sidecar 托管独立 ffmpeg（x11grab → H.264 zerolatency，无 CGO）推 WebRTC VideoTrack 替代 noVNC。",
+      "file_path": [
+        "sidecar/internal/browser/bridge.go",
+        "sidecar/internal/browser/cdp_input.go"
+      ],
+      "last_tag": "",
+      "role": "spoke",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      }
+    },
+    {
+      "id": "voice_bridge",
+      "label": "低带宽实时音视频通话桥",
+      "status": "solid",
+      "type": "port",
+      "stage": "",
+      "spec": "按需拉起的热媒体通道，实现 pa-voice 的 AudioTransport 契约（transport-webrtc），取代现有 WebView + 裸 PCM WebSocket。移动端走 WebRTC Opus（24-32 kbps，自带原生 AEC/降噪/抗丢包）双向低延迟通话，支持断线 resumeToken 续接与全双工打断；同一 PeerConnection 预留 VideoTrack 供后续实时视频通话复用。",
+      "file_path": [
+        "sidecar/internal/voice/bridge.go",
+        "sidecar/internal/voice/ogg_opus.go"
+      ],
+      "last_tag": "",
+      "role": "spoke",
+      "impl": "built",
+      "verify": {
+        "level": "api",
+        "date": "2026-12-10"
+      }
+    },
+    {
+      "id": "self_hosted_relay",
+      "label": "Go 自建单二进制中继 (备选)",
+      "status": "fog",
+      "type": "port",
+      "stage": "",
+      "spec": "与默认 Cloudflare Workers 实现完全一致的 2 接口协议（WSS 匿名信令/密文转发 + TURN 凭证），复用同一 Go 仓库编译出单二进制 pa-remote-relay（内嵌 pion/turn，支持 443 端口复用），供国内低延迟轻量云 VPS 按需无缝替换。",
+      "file_path": "",
+      "last_tag": "",
+      "role": "spoke"
+    }
+  ],
+  "edges": [
+    {
+      "from": "edge_sidecar",
+      "to": "relay_bootstrap",
+      "contract": "匿名 roomId 注册、防刷访问令牌、Noise 密文信封转发、短时 ICE/TURN 凭证下发",
+      "kind": "bidirectional"
+    },
+    {
+      "from": "edge_sidecar",
+      "to": "dsh_plugin",
+      "contract": "Unix Domain Socket (0600)：sidecar 生命周期、主机密钥/设备吊销同步、配对校验与在线状态",
+      "kind": "bidirectional"
+    },
+    {
+      "from": "edge_sidecar",
+      "to": "control_proxy",
+      "contract": "Noise 加密多路复用可靠流 ↔ 本机回环 HTTP/WS 透传（附已校验 deviceId 身份）",
+      "kind": "bidirectional"
+    },
+    {
+      "from": "edge_sidecar",
+      "to": "browser_bridge",
+      "contract": "按需 WebRTC VideoTrack/DataChannel ↔ pa-browser 任务状态、设备级接管租约、断线撤权回调与受控输入",
+      "kind": "bidirectional"
+    },
+    {
+      "from": "edge_sidecar",
+      "to": "voice_bridge",
+      "contract": "按需 WebRTC Opus AudioTrack(+预留 VideoTrack) + 控制帧 ↔ pa-voice AudioTransport 音频、打断与 resumeToken",
+      "kind": "bidirectional"
+    }
+  ]
+}

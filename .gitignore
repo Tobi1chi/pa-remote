@@ -1,0 +1,14 @@
+.DS_Store
+node_modules/
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+/bin/pa-remote-sidecar
+/bin/pa-remote-sidecar.exe
+*.sqlite
+*.sqlite-*
+*.key
+*.pem
+__pycache__/

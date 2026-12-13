@@ -1,0 +1,20 @@
+name = "pa-remote-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "RemoteRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RemoteRoom"]
+
+# Bind a custom domain in Cloudflare Dashboard (required in mainland China where *.workers.dev is blocked):
+# routes = [{ pattern = "relay.yourdomain.com", custom_domain = true }]
+#
+# Required secrets (set via `wrangler secret put`):
+#   RELAY_ACCESS_TOKEN      - Lightweight anti-abuse token (isolated from host E2EE keys)
+#   CF_TURN_TOKEN_ID        - Cloudflare Realtime TURN Token ID (1 TB/mo free tier)
+#   CF_TURN_API_TOKEN       - Cloudflare Realtime TURN API Token
