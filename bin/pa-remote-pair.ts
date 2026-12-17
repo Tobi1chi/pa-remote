@@ -9,9 +9,7 @@ const usage = `用法
   pa-remote-pair status                 查看本地状态与局域网候选地址`;
 
 async function main(): Promise<number> {
-  let parsed;
-  try {
-    parsed = parseArgs({
+  const parse = () => parseArgs({
       options: {
         "data-dir": { type: "string" },
         "lan-url": { type: "string" },
@@ -20,6 +18,9 @@ async function main(): Promise<number> {
       },
       allowPositionals: true,
     });
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse();
   } catch {
     console.error(usage);
     return 1;

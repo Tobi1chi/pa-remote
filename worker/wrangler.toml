@@ -1,6 +1,8 @@
 name = "pa-remote-relay"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
 
 [durable_objects]
 bindings = [
@@ -11,10 +13,11 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["RemoteRoom"]
 
-# Bind a custom domain in Cloudflare Dashboard (required in mainland China where *.workers.dev is blocked):
+# Pass --domain <hostname> to wrangler deploy or set a local route:
 # routes = [{ pattern = "relay.yourdomain.com", custom_domain = true }]
 #
 # Required secrets (set via `wrangler secret put`):
-#   RELAY_ACCESS_TOKEN      - Lightweight anti-abuse token (isolated from host E2EE keys)
-#   CF_TURN_TOKEN_ID        - Cloudflare Realtime TURN Token ID (1 TB/mo free tier)
-#   CF_TURN_API_TOKEN       - Cloudflare Realtime TURN API Token
+#   RELAY_ACCESS_TOKEN      - Required host secret. QR codes contain a peer-only room HMAC.
+# Optional for TURN (STUN works without them):
+#   CF_TURN_TOKEN_ID        - Cloudflare Realtime TURN key ID
+#   CF_TURN_API_TOKEN       - The corresponding TURN key secret, not an account token

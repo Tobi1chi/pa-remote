@@ -47,6 +47,10 @@ export class RemoteRoom {
       this.ctx.acceptWebSocket(server, ["host"]);
       server.serializeAttachment(attachment);
     } else {
+      if (!this.ctx.getWebSockets("host").some(ws => ws.readyState === WebSocket.OPEN)) {
+        return new Response("Host offline", { status: 503 });
+      }
+      if (this.ctx.getWebSockets("peer").length >= 32) return new Response("Room full", { status: 429 });
       const peerId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
       const attachment: SocketAttachment = { role: "peer", peerId };
       this.ctx.acceptWebSocket(server, ["peer", `peer:${peerId}`]);
@@ -68,6 +72,7 @@ export class RemoteRoom {
     } catch {
       return;
     }
+    if (!env) return;
     if (env.t === "ping") {
       ws.send(JSON.stringify({ t: "pong" }));
       return;
@@ -80,7 +85,7 @@ export class RemoteRoom {
     if (!meta) return;
 
     if (meta.role === "peer") {
-      const hosts = this.ctx.getWebSockets("host");
+      const hosts = this.ctx.getWebSockets("host").filter(s => s.readyState === WebSocket.OPEN);
       if (hosts.length === 0) {
         ws.close(4503, "host-offline");
         return;
@@ -98,7 +103,9 @@ export class RemoteRoom {
   async webSocketClose(ws: WebSocket): Promise<void> {
     const meta = ws.deserializeAttachment() as SocketAttachment | null;
     if (!meta) return;
-    if (meta.role === "peer") {
+    if (meta.role === "host" && !this.ctx.getWebSockets("host").some(s => s !== ws && s.readyState === WebSocket.OPEN)) {
+      for (const peer of this.ctx.getWebSockets("peer")) peer.close(4503, "host-offline");
+    } else if (meta.role === "peer") {
       const hosts = this.ctx.getWebSockets("host");
       if (hosts.length > 0) {
         try {
@@ -106,20 +113,5 @@ export class RemoteRoom {
         } catch { /* ignore */ }
       }
     }
-  }
-}
-
-interface DurableObjectState {
-  acceptWebSocket(ws: WebSocket, tags?: string[]): void;
-  getWebSockets(tag?: string): WebSocket[];
-}
-declare class WebSocketPair {
-  0: WebSocket;
-  1: WebSocket;
-}
-declare global {
-  interface WebSocket {
-    serializeAttachment(value: unknown): void;
-    deserializeAttachment(): unknown;
   }
 }

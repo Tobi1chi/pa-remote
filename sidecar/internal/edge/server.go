@@ -675,7 +675,12 @@ func (s *Server) dispatchEncryptedFrame(ctx context.Context, ps *peerSession, ci
 	}
 
 	isPairReq := env.Type == "http.req" && strings.EqualFold(env.Method, http.MethodPost) && env.Path == "/pa-app/pair"
-	if !isPairReq && !s.pairedKeys.Verify(ps.deviceID, ps.noise.PeerStaticBase64()) {
+	verified := s.pairedKeys.Verify(ps.deviceID, ps.noise.PeerStaticBase64())
+	if strings.HasPrefix(ps.id, "relay-") {
+		pinned, ok := s.pairedKeys.PinnedKey(ps.deviceID)
+		verified = ok && pinned == ps.noise.PeerStaticBase64()
+	}
+	if !isPairReq && !verified {
 		if env.Type == "ws.open" && env.Path == "/pa-app/ws" {
 			_ = ps.sendEnvelope(control.Envelope{Type: "device.revoked", Code: 4401})
 		}

@@ -142,6 +142,44 @@
       "date": "2026-12-10",
       "supersedes": [],
       "detail": ""
+    },
+    {
+      "id": "GT-12",
+      "scope": [
+        "relay_bootstrap"
+      ],
+      "text": "Worker 缺少密钥时拒绝服务。认证主机与派生的房间凭证分开，冒充主机和无授权均返回 401。",
+      "constraint": "配对只向手机分发房间权限，主机密钥只驻留主机与 Worker Secrets。媒体 TURN 另用独立凭证。",
+      "source": "待办项 OI-05",
+      "date": "2026-12-13",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-13",
+      "scope": [
+        "relay_bootstrap",
+        "edge_sidecar"
+      ],
+      "text": "Cloudflare 自定义域名经 Dart 客户端完成生产 Noise 握手，隔离主机完成配对与重连。",
+      "constraint": "启用中继前已有的本地配对需重新扫码取得房间参数。WSS 承载加密控制面，媒体走 WebRTC，未配置 TURN 时依赖直连；蜂窝实测仍由 OI-02 跟踪。",
+      "source": "README.md#跨网连接",
+      "date": "2026-12-13",
+      "supersedes": [],
+      "detail": ""
+    },
+    {
+      "id": "GT-14",
+      "scope": [
+        "dsh_plugin",
+        "control_proxy"
+      ],
+      "text": "手机通过同一配对通道同步边缘命令、执行回执和感知报告。双设备隔离联调验证了令牌轮换、历史清理和重复投递。",
+      "constraint": "主机只使用已鉴权身份分发命令。按命令 ID 查询最终结果，普通 report 与 wake 分开。",
+      "source": "DSH-OpenPA/docs/design/mobile-edge.md",
+      "date": "2026-12-14",
+      "supersedes": [],
+      "detail": ""
     }
   ],
   "graveyard": [
@@ -246,10 +284,10 @@
       "kind": "research",
       "owner": "agent",
       "blocking": false,
-      "status": "open",
-      "resolution": "",
+      "status": "resolved",
+      "resolution": "Worker 缺少密钥时拒绝服务。认证主机与派生的房间凭证分开，冒充主机和无授权均返回 401。",
       "created": "2026-12-10",
-      "resolved_at": ""
+      "resolved_at": "2026-12-13"
     }
   ],
   "legacy": []

@@ -47,7 +47,7 @@ export interface ResolvedConfig {
 }
 
 export function dataRootDirectory(explicit?: string): string {
-  if (explicit && explicit.trim()) return resolve(explicit.trim());
+  if (explicit?.trim()) return resolve(explicit.trim());
   if (process.env.PA_DATA_DIR?.trim()) return resolve(process.env.PA_DATA_DIR.trim());
   const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), ".dsh");
   return resolve(dshHome, "pa");

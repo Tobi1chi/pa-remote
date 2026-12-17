@@ -102,7 +102,7 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	if c.accessToken != "" {
 		hdr.Set("Authorization", "Bearer "+c.accessToken)
 	}
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: http.ProxyFromEnvironment}
 	conn, _, err := dialer.DialContext(ctx, u.String(), hdr)
 	if err != nil {
 		return err
@@ -122,9 +122,36 @@ func (c *Client) connectOnce(ctx context.Context) error {
 		_ = conn.Close()
 	}()
 
+	// Drop any old Noise sessions when the host link is lost. Peer IDs are
+	// assigned afresh by the room after each reconnect.
+	peers := make(map[string]bool)
+	defer func() {
+		if c.onClosed != nil {
+			for id := range peers {
+				c.onClosed(id)
+			}
+		}
+	}()
+	lifetime, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn.SetReadLimit(2 << 20)
+	refresh := func() error { return conn.SetReadDeadline(time.Now().Add(90 * time.Second)) }
+	_ = refresh()
+	conn.SetPongHandler(func(string) error { return refresh() })
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		defer conn.Close()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-lifetime.Done():
+				return
+			case <-ticker.C:
+				if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)) != nil {
+					return
+				}
+			}
+		}
 	}()
 
 	for {
@@ -132,6 +159,7 @@ func (c *Client) connectOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		_ = refresh()
 		var env Envelope
 		if err := json.Unmarshal(raw, &env); err != nil {
 			continue
@@ -146,9 +174,11 @@ func (c *Client) connectOnce(ctx context.Context) error {
 				continue
 			}
 			if c.onBlob != nil {
+				peers[env.Peer] = true
 				c.onBlob(env.Peer, data)
 			}
 		case "peer.closed":
+			delete(peers, env.Peer)
 			if env.Peer != "" && c.onClosed != nil {
 				c.onClosed(env.Peer)
 			}
@@ -173,6 +203,7 @@ func (c *Client) sendRaw(env Envelope) error {
 	if c.conn == nil {
 		return errors.New("relay not connected")
 	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	return c.conn.WriteJSON(env)
 }
 

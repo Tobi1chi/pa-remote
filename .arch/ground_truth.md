@@ -20,11 +20,15 @@
 
 - [GT-04] 统一设备配对身份并拆分常驻冷控制面与按需热媒体面。 -> 架构约束：继承 pa-mobile GT-02 同一设备配对身份，设备吊销或 4401 失效时同步踢断控制面、浏览器租约及通话媒体轨；后台保活只挂低功耗冷控制面，通话与浏览器观看按需建立 WebRTC PeerConnection 并在退出后立即释放。
   - 来源：../pa-mobile/.arch/ground_truth.md#GT-02 · 日期：2026-12-10
+- [GT-14] 手机通过同一配对通道同步边缘命令、执行回执和感知报告。双设备隔离联调验证了令牌轮换、历史清理和重复投递。 -> 架构约束：主机只使用已鉴权身份分发命令。按命令 ID 查询最终结果，普通 report 与 wake 分开。
+  - 来源：DSH-OpenPA/docs/design/mobile-edge.md · 日期：2026-12-14
 
 ## 作用域 · relay_bootstrap
 
 - [GT-05] 云端引导层默认采用零运维 Cloudflare 技术栈，并保持极简可插拔协议以随时切回 VPS 自托管。 -> 架构约束：抽象为 2 个标准接口（WSS 匿名房间密文转发 + HTTPS 短时 TURN 凭证签发）；默认用 Cloudflare Workers（Durable Objects + WebSocket Hibernation + 自定义域名）配 Cloudflare Realtime TURN（1 TB/月免费），严禁 DO 直接转发音视频/浏览器视频流；预留同协议 Go 单二进制 pa-remote-relay（内嵌 pion/turn）备选。
   - 日期：2026-12-10
+- [GT-12] Worker 缺少密钥时拒绝服务。认证主机与派生的房间凭证分开，冒充主机和无授权均返回 401。 -> 架构约束：配对只向手机分发房间权限，主机密钥只驻留主机与 Worker Secrets。媒体 TURN 另用独立凭证。
+  - 来源：待办项 OI-05 · 日期：2026-12-13
 
 ## 作用域 · browser_bridge
 
@@ -52,3 +56,8 @@
 
 - [GT-11] 7800 XT 部署版 sidecar 使用配套 FFmpeg，从 :97 抓取视频。生产只读 WebRTC 探针收到 32 个帧结束标记并完成 H.264 解码。宿主上的 Opus 编解码通过。 -> 架构约束：sidecar 从其二进制目录优先查找 FFmpeg。浏览器画面依赖 x11grab 和 libx264，通话 PCM 桥依赖 libopus。
   - 来源：src/core/service.ts · 日期：2026-12-10
+
+## 作用域 · relay_bootstrap, edge_sidecar
+
+- [GT-13] Cloudflare 自定义域名经 Dart 客户端完成生产 Noise 握手，隔离主机完成配对与重连。 -> 架构约束：启用中继前已有的本地配对需重新扫码取得房间参数。WSS 承载加密控制面，媒体走 WebRTC，未配置 TURN 时依赖直连；蜂窝实测仍由 OI-02 跟踪。
+  - 来源：README.md#跨网连接 · 日期：2026-12-13

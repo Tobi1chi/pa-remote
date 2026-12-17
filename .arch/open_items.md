@@ -11,5 +11,9 @@
   - 作用域：dsh_plugin, control_proxy · 待决策 · 用户处理 · 登记：2026-12-10
 - [OI-04] 调研 pa-browser 多任务并行窗口在 Xvfb 下的单窗口隔离抓取路径（X11 单窗口 capture vs CDP screencast → H.264），确保多任务不串画面、不串焦点。
   - 作用域：browser_bridge · 调研 · 代理处理 · 登记：2026-12-10
+
+## 已解决
+
 - [OI-05] 设计云端 Worker 的防蹭防刷限流凭证（基于匿名 roomId 的轻量访问令牌或 HMAC 签名），确保既防匿名白嫖 1 TB TURN 额度，又与主机 E2EE 业务密钥完全隔离。
-  - 作用域：relay_bootstrap · 调研 · 代理处理 · 登记：2026-12-10
+  - 作用域：relay_bootstrap · 解决：2026-12-13
+  - 结论：Worker 缺少密钥时拒绝服务。认证主机与派生的房间凭证分开，冒充主机和无授权均返回 401。

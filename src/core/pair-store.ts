@@ -36,7 +36,7 @@ export class UnifiedPairStore {
     this.gatewayStateDir = gatewayStateDir;
   }
 
-  private openAppDb(): DatabaseSync {
+  openAppDb(): DatabaseSync {
     mkdirSync(this.appStateDir, { recursive: true, mode: 0o700 });
     chmodSync(this.appStateDir, 0o700);
     const dbPath = join(this.appStateDir, "app.sqlite");

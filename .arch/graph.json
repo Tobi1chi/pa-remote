@@ -1,5 +1,5 @@
 {
-  "step": 12,
+  "step": 19,
   "topology": "star",
   "nodes": [
     {
@@ -16,12 +16,12 @@
         "sidecar/internal/identity/identity.go",
         "sidecar/internal/ipc/ipc.go"
       ],
-      "last_tag": "",
+      "last_tag": "node-edge_sidecar-s15",
       "role": "hub",
       "impl": "built",
       "verify": {
         "level": "api",
-        "date": "2026-12-10"
+        "date": "2026-12-14"
       }
     },
     {
@@ -37,12 +37,12 @@
         "worker/wrangler.toml",
         "sidecar/internal/relay/client.go"
       ],
-      "last_tag": "",
+      "last_tag": "node-relay_bootstrap-s13",
       "role": "spoke",
       "impl": "built",
       "verify": {
         "level": "api",
-        "date": "2026-12-10"
+        "date": "2026-12-14"
       }
     },
     {
@@ -58,14 +58,16 @@
         "src/core/http.ts",
         "src/core/pair-store.ts",
         "src/core/qr.ts",
-        "bin/pa-remote-pair.ts"
+        "bin/pa-remote-pair.ts",
+        "src/core/edge.ts",
+        "src/core/edge-source.ts"
       ],
-      "last_tag": "",
+      "last_tag": "node-dsh_plugin-s19",
       "role": "spoke",
       "impl": "built",
       "verify": {
         "level": "api",
-        "date": "2026-12-10"
+        "date": "2026-12-14"
       }
     },
     {

@@ -19,11 +19,6 @@ export interface Env {
   CF_TURN_API_TOKEN?: string;
 }
 
-interface DurableObjectNamespace {
-  idFromName(name: string): unknown;
-  get(id: unknown): { fetch(req: Request): Promise<Response> };
-}
-
 const ROOM_ID_RE = /^[a-f0-9]{32,64}$/i;
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -33,12 +28,19 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function authorized(request: Request, env: Env): boolean {
+async function authorized(request: Request, env: Env, room?: string): Promise<boolean> {
   const expected = env.RELAY_ACCESS_TOKEN?.trim();
-  if (!expected) return true;
+  if (!expected) return false;
   const auth = request.headers.get("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : new URL(request.url).searchParams.get("token") ?? "";
-  return token.length > 0 && timingSafeEqual(token, expected);
+  if (!auth.startsWith("Bearer ")) return false;
+  const token = auth.slice(7).trim();
+  if (!room) return timingSafeEqual(token, expected);
+  // Only the host holds the master secret. The QR grants peer access to one room.
+  if (!/^[a-f0-9]{64}$/.test(token)) return false;
+  const bytes = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", bytes.encode(expected), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const signature = Uint8Array.from((token.match(/../g) ?? []), s => parseInt(s, 16));
+  return crypto.subtle.verify("HMAC", key, signature, bytes.encode("peer:" + room));
 }
 
 function json(status: number, body: unknown): Response {
@@ -56,15 +58,16 @@ export default {
       return json(200, { ok: true, service: "pa-remote-relay", zeroKnowledge: true });
     }
 
-    if (!authorized(request, env)) {
-      return json(401, { error: "unauthorized" });
-    }
-
     // 1. Anonymous room WebSocket upgrade (/room/<sha256-room-id>?role=host|peer)
     if (url.pathname.startsWith("/room/")) {
       const roomId = url.pathname.slice("/room/".length);
       if (!ROOM_ID_RE.test(roomId)) {
         return json(400, { error: "invalid-room-id" });
+      }
+      const role = url.searchParams.get("role");
+      if (role !== "host" && role !== "peer") return json(400, { error: "invalid-role" });
+      if (!await authorized(request, env, role === "peer" ? roomId : undefined)) {
+        return json(401, { error: "unauthorized" });
       }
       const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
       return stub.fetch(request);
@@ -72,6 +75,7 @@ export default {
 
     // 2. Short-lived Cloudflare Realtime TURN credential issuance (1 TB/month free tier)
     if (url.pathname === "/turn-credentials" && request.method === "POST") {
+      if (!await authorized(request, env)) return json(401, { error: "unauthorized" });
       const tokenId = env.CF_TURN_TOKEN_ID?.trim();
       const apiToken = env.CF_TURN_API_TOKEN?.trim();
       if (!tokenId || !apiToken) {

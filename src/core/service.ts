@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -215,7 +215,8 @@ export class PaRemoteService {
       },
     });
     this.proc = child;
-    const ipc = this.ipc = new SidecarIpcClient(this.ipcSocketPath, this.ipcToken);
+    const ipc = new SidecarIpcClient(this.ipcSocketPath, this.ipcToken);
+    this.ipc = ipc;
 
     await new Promise<void>((resolveReady, rejectReady) => {
       let stdoutBuf = "";
@@ -334,7 +335,9 @@ export class PaRemoteService {
           roomId: sc.roomId,
           lanUrl: chosenLan,
           relayUrl: relayUrl || undefined,
-          relayToken: this.cfg.relayAccessToken || undefined,
+          relayToken: relayUrl && this.cfg.relayAccessToken
+            ? createHmac("sha256", this.cfg.relayAccessToken).update("peer:" + sc.roomId).digest("hex")
+            : undefined,
         })
       : buildLegacyPairUrl(chosenLan || this.cfg.dshUpstream, code);
 

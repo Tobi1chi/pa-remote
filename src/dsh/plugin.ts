@@ -5,6 +5,7 @@ import { createHttpRoutes, PaRemoteService, resolveConfig, type PaRemoteConfig, 
 import type { HttpRouteOptions } from "../core/http.ts";
 import { createMobileSense, type MobileSenseGateway } from "../core/mobile-sense.ts";
 import type { MobileDashboardServices } from "../core/mobile-dashboard.ts";
+import { createEdge } from "../core/edge.ts";
 
 interface WebServerLike {
   register(route: WebRoute): () => void;
@@ -55,6 +56,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   await service.start();
   ctx.provide("paRemote", service);
   const signals = createMobileSense(() => ctx.get("paSense") as MobileSenseGateway | undefined);
+  const edge = createEdge(resolved);
+  ctx.provide("paMobileEdge", { invoke: edge.invoke });
+  ctx.inject(["paSense"], child => {
+    const gateway = child.get("paSense") as { register(source: typeof edge.source): () => Promise<void> };
+    child.effect(() => gateway.register(edge.source));
+  });
 
   ctx.effect(() => {
     const disposers = createHttpRoutes({
@@ -63,6 +70,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       mobileMemory: () => ctx.get("paMobileMemory") as ReturnType<NonNullable<HttpRouteOptions["mobileMemory"]>>,
       mobileIdentity: () => ctx.get("paMobileIdentity") as ReturnType<NonNullable<HttpRouteOptions["mobileIdentity"]>>,
       mobileSense: signals.publish,
+      edgeSync: edge.sync,
       mobileDashboard: () => ({
         agentmsg: ctx.get("paAgentmsg") as MobileDashboardServices["agentmsg"],
         sense: ctx.get("paSense") as MobileDashboardServices["sense"],
@@ -75,6 +83,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         try { dispose(); } catch { /* webServer may already be closed */ }
       }
       await signals.clear();
+      edge.close();
       await service.stop();
     };
   }, "pa-remote: routes & sidecar");

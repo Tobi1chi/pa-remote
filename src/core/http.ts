@@ -1,3 +1,4 @@
+import { fail as invariantFailure } from "node:assert/strict";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PaRemoteService } from "./service.ts";
 import { loadMobileDashboard, type MobileDashboardServices } from "./mobile-dashboard.ts";
@@ -18,12 +19,12 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = MAX_BODY): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.byteLength;
-    if (size > MAX_BODY) throw new Error("请求体过大");
+    if (size > limit) throw new Error("请求体过大");
     chunks.push(chunk);
   }
   if (size === 0) return {};
@@ -48,6 +49,7 @@ export interface HttpRouteOptions {
     avatar(): Promise<{ bytes: Buffer; mime: string } | undefined>;
   } | undefined;
   mobileSense?(device: string, input: Record<string, unknown>): Promise<number>;
+  edgeSync?(device: string, token: string, input: Record<string, unknown>): Promise<unknown>;
 }
 
 export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
@@ -86,6 +88,26 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
   return [
     {
       kind: "exact",
+      path: "/pa-app/mobile/edge/sync",
+      handler: async (req, res) => {
+        if (!paired(req)) return json(res, 401, {});
+        if (req.method !== "POST") return json(res, 405, {});
+        if (!options.edgeSync) return json(res, 503, {});
+        let body: Record<string, unknown>;
+        try { body = await readJson(req, 512 * 1024); }
+        catch { return json(res, 400, { error: "invalid-batch" }); }
+        if (body.v !== 1) return json(res, 400, { error: "unsupported-version" });
+        try {
+          const reply = await options.edgeSync(req.headers["x-pa-remote-device"] as string,
+            (req.headers.authorization ?? invariantFailure("Expected req.headers.authorization")).replace(/^Bearer\s+/i, ""), body);
+          return reply ? json(res, 200, reply) : json(res, 401, {});
+        } catch {
+          return json(res, 503, { error: "sync-unavailable" });
+        }
+      },
+    },
+    {
+      kind: "exact",
       path: "/pa-app/mobile/browser",
       handler: async (req, res) => {
         if (!paired(req)) return json(res, 401, {});
@@ -122,7 +144,7 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
         if (!memory) return json(res, 503, { error: "memory-unavailable" });
         const query = new URL(req.url ?? "/", "http://localhost").searchParams;
         const action = query.get("action") ?? "summary";
-        const method = action === "edit" || action === "undo" ? "POST" : "GET";
+        const method = ["edit","undo","correct","forget","add","amend","invalidate","exclude"].includes(action) ? "POST" : "GET";
         if (req.method !== method) return json(res, 405, { error: "method-not-allowed" });
         try {
           const body = method === "POST" ? await readJson(req) : {};
