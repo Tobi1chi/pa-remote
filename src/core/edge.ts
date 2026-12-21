@@ -2,6 +2,7 @@ import { fail as invariantFailure } from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { edgeHistory } from "./edge-history.ts";
 import { UnifiedPairStore } from "./pair-store.ts";
 import type { ResolvedConfig } from "./config.ts";
 import { edgeSource, isNotification, observedAt, position, stream, type EdgeSink } from "./edge-source.ts";
@@ -39,6 +40,7 @@ export function createEdge(config: ResolvedConfig) {
     CREATE TRIGGER IF NOT EXISTS edge_rotate AFTER UPDATE OF tokenHash ON device
       WHEN OLD.tokenHash <> NEW.tokenHash BEGIN ${forget} END;
   `);
+  const history = edgeHistory(db);
   let sink: EdgeSink | undefined;
   let closed = false;
   let pruneAt = 0;
@@ -73,9 +75,21 @@ export function createEdge(config: ResolvedConfig) {
     const request = JSON.stringify({ ...input, tool });
     if (Buffer.byteLength(request) > 256 * 1024) return { error: "命令超过 256 KiB" };
     const commandId = randomUUID();
-    const inserted = db.prepare(`INSERT INTO edge_command(id,device,expires,request)
-      SELECT ?,device,?,? FROM edge_node WHERE device=?`).run(commandId,Date.now()+60_000,request,device.id);
-    if (!inserted.changes) return { error: "该设备已解除配对" };
+    const created = Date.now(), expires = created + 60_000;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const inserted = db.prepare(`INSERT INTO edge_command(id,device,expires,request)
+        SELECT ?,device,?,? FROM edge_node WHERE device=?`).run(commandId,expires,request,device.id);
+      if (!inserted.changes) {
+        db.exec("ROLLBACK");
+        return { error: "该设备已解除配对" };
+      }
+      history.created(commandId, device.id, tool, created, expires);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     // Do not infer success from HTTP delivery. Late replies remain available via node.result.
     const until = Date.now() + (device.recentlySeen ? 24_000 : 0);
     while (!closed) {
@@ -86,11 +100,11 @@ export function createEdge(config: ResolvedConfig) {
     return { status: "unknown", commandId };
   }
 
-  async function sync(device: string, token: string, input: Fields) {
+  async function sync(device: string, token: string, input: Fields, offerCommands = true) {
     const now = Date.now();
     const tokenHash = createHash("sha256").update(token).digest("hex");
     const ackResults: string[] = [], ackReports: string[] = [];
-    const events: {seq:number; reports:string[]; event:Parameters<EdgeSink["event"]>[0]}[] = [];
+    const events: {seq:number; storedId:string; reports:string[]; event:Parameters<EdgeSink["event"]>[0]}[] = [];
     let generation: string;
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -98,9 +112,16 @@ export function createEdge(config: ResolvedConfig) {
         db.exec("ROLLBACK");
         return;
       }
+      if (input.receipt && typeof input.receipt === "object") {
+        const receipt = input.receipt as Fields;
+        if (validId(receipt.id)) history.received(device,receipt,now);
+        db.exec("COMMIT");
+        return { v:1, ackResults, ackReports, commands:[] };
+      }
       if (now >= pruneAt) {
         db.prepare("DELETE FROM edge_command WHERE expires<?").run(now-day);
         db.prepare(`DELETE FROM edge_report WHERE ${observedAt}<?`).run(now-7*day);
+        history.prune(now);
         pruneAt = now+3_600_000;
       }
       const cap = input.capabilities ? JSON.stringify(input.capabilities) : null;
@@ -114,6 +135,7 @@ export function createEdge(config: ResolvedConfig) {
           : row.redacted === true ? {ok:true,redacted:true} : {ok:true,value:row.value});
         db.prepare("UPDATE edge_command SET result=?, request=NULL WHERE device=? AND id=? AND result IS NULL")
           .run(encoded,device,String(row.id));
+        history.result(device,row,now);
         ackResults.push(String(row.id));
       }
       for (const row of rows(input.reports)) {
@@ -128,6 +150,7 @@ export function createEdge(config: ResolvedConfig) {
         const at = notice ? notice.at : Number(row.at);
         if (!Number.isSafeInteger(at) || at > now + 60_000 || at < now - (kind === "wake" ? 600_000 : day)
             || (kind !== "report" && kind !== "wake")) {
+          history.report(device,row,data.at,input.sentAt,now,"rejected");
           ackReports.push(id);
           continue;
         }
@@ -137,6 +160,7 @@ export function createEdge(config: ResolvedConfig) {
           if (latest && at > Number(latest.fresh) && isDeepStrictEqual(JSON.parse(String(latest.body)).data.state,data.state)) {
             db.prepare("UPDATE edge_report SET body=json_set(body,'$.observedAt',?) WHERE seq=?").run(at,latest.seq);
           }
+          history.report(device,row,data.at,input.sentAt,now,"refresh");
           ackReports.push(id);
           continue;
         }
@@ -150,6 +174,7 @@ export function createEdge(config: ResolvedConfig) {
         if (!prior) db.prepare("INSERT OR IGNORE INTO edge_report(device,id,at,kind,entity,body) VALUES(?,?,?,?,?,?)")
           .run(device,id,at,kind,entity,JSON.stringify({ summary,data }));
         const stored = prior ?? db.prepare("SELECT * FROM edge_report WHERE device=? AND id=?").get(device,id) ?? invariantFailure("Expected db.prepare");
+        history.report(device,row,data.at,input.sentAt,now,stored.id !== id || stored.forwarded ? "duplicate" : "queued");
         if (stored.forwarded) ackReports.push(id);
         else {
           const saved = JSON.parse(String(stored.body));
@@ -158,7 +183,7 @@ export function createEdge(config: ResolvedConfig) {
             queued.reports.push(id);
             continue;
           }
-          events.push({ seq:Number(stored.seq), reports:[id], event:{
+          events.push({ seq:Number(stored.seq), storedId:String(stored.id), reports:[id], event:{
             id: `${generation}-${stored.id}`, kind:String(stored.kind), at:new Date(Number(stored.at)).toISOString(),
             summary:saved.summary, refs:["mobile-edge:"+stored.seq], data:{...saved.data,node:device},
           } });
@@ -171,17 +196,21 @@ export function createEdge(config: ResolvedConfig) {
     }
     // Only acknowledge reports after the sense gateway has durably queued them.
     // A lost reply retries the same event ID, which the gateway also deduplicates.
-    for (const { seq, event, reports } of events) {
+    for (const { seq, storedId, event, reports } of events) {
       if (!sink) break;
       if (!db.prepare("SELECT 1 FROM edge_report WHERE seq=?").get(seq)) return;
       await sink.event(event);
       db.prepare("UPDATE edge_report SET forwarded=1 WHERE seq=?").run(seq);
+      history.forwarded(device,storedId,Date.now());
       ackReports.push(...reports);
     }
     if (!db.prepare("SELECT 1 FROM edge_node WHERE device=? AND generation=?").get(device,generation)) return;
+    if (!offerCommands) return { v:1, ackResults, ackReports, commands:[] };
+    const offeredAt = Date.now();
     const commands = db.prepare(`SELECT id,expires AS expiresAt,request FROM edge_command
-      WHERE device=? AND expires>? AND result IS NULL ORDER BY rowid LIMIT 1`).all(device,Date.now())
-      .map(row => ({ id: row.id, expiresAt: row.expiresAt, request: JSON.parse(String(row.request)) }));
+      WHERE device=? AND expires>? AND result IS NULL ORDER BY rowid LIMIT 1`).all(device,offeredAt)
+      .map(row => ({ id: row.id, expiresAt: row.expiresAt, receiptRequested: true, request: JSON.parse(String(row.request)) }));
+    for (const command of commands) history.offered(device,String(command.id),offeredAt);
     return { v:1, ackResults, ackReports, commands };
   }
 

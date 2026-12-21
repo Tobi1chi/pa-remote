@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
@@ -225,7 +228,32 @@ func TestWebRTCVoiceBidirectionalTracksAndOggOpus(t *testing.T) {
 	}
 
 	// 3. Verify live WebRTC voice offer/answer with Opus AudioTrack + reserved H.264 VideoTrack + uplink RTP receipt!
-	srv, err := edge.New(edge.Config{StateDir: t.TempDir()})
+	drop := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		for _, frame := range []string{
+			`{"type":"hello.ok","epoch":1,"outputRate":24000}`,
+			`{"type":"state","connection":"live","floor":"quiet"}`,
+		} {
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				return
+			}
+		}
+		select {
+		case <-drop: // No state.ended or WebSocket close frame.
+		case <-time.After(8 * time.Second):
+		}
+	}))
+	defer upstream.Close()
+	srv, err := edge.New(edge.Config{StateDir: t.TempDir(), VoiceUpstreamWS: "ws" + strings.TrimPrefix(upstream.URL, "http")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,8 +280,22 @@ func TestWebRTCVoiceBidirectionalTracksAndOggOpus(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := clientPC.CreateDataChannel("pa-voice-ctrl", nil); err != nil {
+	dc, err := clientPC.CreateDataChannel("pa-voice-ctrl", nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	controls := make(chan string, 8)
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) { controls <- string(msg.Data) })
+	expect := func(part string) {
+		t.Helper()
+		select {
+		case msg := <-controls:
+			if !strings.Contains(msg, part) {
+				t.Fatalf("got %s, want %s", msg, part)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing voice control %s", part)
+		}
 	}
 
 	offer, err := clientPC.CreateOffer(nil)
@@ -298,5 +340,18 @@ func TestWebRTCVoiceBidirectionalTracksAndOggOpus(t *testing.T) {
 	}
 	if sess.UplinkPackets() == 0 {
 		t.Fatal("Go sidecar voice bridge did not receive uplink Opus RTP packets")
+	}
+	expect("hello.ok")
+	expect(`"connection":"live"`)
+	close(drop)
+	expect(`"level":"error"`)
+	expect(`"connection":"ended"`)
+	// Even without a second rtc.close from the phone, both halves must end.
+	deadline = time.Now().Add(3 * time.Second)
+	for srv.VoiceBridge().ActiveCount() != 0 || srv.Status()["activeWebRTC"] != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("upstream loss left an active voice session or peer")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -49,6 +49,7 @@ export interface HttpRouteOptions {
     avatar(): Promise<{ bytes: Buffer; mime: string } | undefined>;
   } | undefined;
   mobileSense?(device: string, input: Record<string, unknown>): Promise<number>;
+  extension?(device:string, token:string, input:Record<string,unknown>): Promise<Record<string,unknown>>;
   edgeSync?(device: string, token: string, input: Record<string, unknown>): Promise<unknown>;
 }
 
@@ -88,6 +89,19 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
   return [
     {
       kind: "exact",
+      path: "/pa-app/mobile/extension",
+      handler: async (req,res)=>{
+        if(!paired(req))return json(res,401,{});
+        if(req.method!=="POST"||!options.extension)return json(res,404,{});
+        try{
+          const input=await readJson(req,32*1024);
+          const token=(req.headers.authorization ?? invariantFailure("Expected req.headers.authorization")).replace(/^Bearer\s+/i,"");
+          return json(res,200,await options.extension(req.headers["x-pa-remote-device"] as string,token,input));
+        }catch{return json(res,400,{error:"bad-request"})}
+      },
+    },
+    {
+      kind:"exact",
       path: "/pa-app/mobile/edge/sync",
       handler: async (req, res) => {
         if (!paired(req)) return json(res, 401, {});

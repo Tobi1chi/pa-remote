@@ -86,19 +86,23 @@ type Session struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closed     bool
+	hangup     sync.Once
 	uplinkPkts int64
 	playback   *playbackQueue
+
+	// Only the upstream reader updates these, in wire order.
+	live, reported, ended bool
 }
 
 type upstreamMsg struct {
-	kind int
-	data []byte
+	kind    int
+	data    []byte
+	written chan struct{}
 }
 
 // sendUpstream queues a message for pa-voice. gorilla/websocket allows only one
-// concurrent writer, and uplink audio, control events and playback reports all
-// come from different goroutines. It never blocks: if pa-voice stops reading
-// for several seconds the oldest traffic is what gets dropped.
+// concurrent writer for uplink audio, control and playback reports. Drop
+// incoming data when full so a stalled upstream cannot block media capture.
 func (s *Session) sendUpstream(kind int, data []byte) {
 	s.mu.Lock()
 	box, closed := s.outbox, s.closed
@@ -107,7 +111,7 @@ func (s *Session) sendUpstream(kind int, data []byte) {
 		return
 	}
 	select {
-	case box <- upstreamMsg{kind, data}:
+	case box <- upstreamMsg{kind: kind, data: data}:
 	default:
 	}
 }
@@ -127,7 +131,12 @@ func runUpstreamWriter(ctx context.Context, conn *websocket.Conn, box <-chan ups
 			return
 		case m := <-box:
 			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if conn.WriteMessage(m.kind, m.data) != nil {
+			err := conn.WriteMessage(m.kind, m.data)
+			if m.written != nil {
+				close(m.written)
+			}
+			if err != nil {
+				_ = conn.Close() // Wake the reader, which owns the terminal notification.
 				return
 			}
 		}
@@ -222,30 +231,58 @@ func (b *Bridge) AttachTracks(ctx context.Context, pc *webrtc.PeerConnection, se
 	})
 
 	b.mu.Lock()
+	if b.sessions[sessionID] != nil {
+		b.mu.Unlock()
+		cancel()
+		return nil, errors.New("voice session already active")
+	}
 	b.sessions[sessionID] = sess
 	b.mu.Unlock()
 	return sess, nil
 }
 
-// SetControlChannel attaches the pa-voice-ctrl DataChannel and attempts to connect pa-voice loopback WS.
-func (b *Bridge) SetControlChannel(ctx context.Context, sess *Session, dc *webrtc.DataChannel) {
+// SetControlChannel waits for the ordered DataChannel before starting the one
+// upstream reader. Only that reader sends terminal messages, including on EOF.
+func (b *Bridge) SetControlChannel(sess *Session, dc *webrtc.DataChannel, onEnded func()) {
 	sess.mu.Lock()
+	if sess.closed || sess.ctrlDC != nil {
+		sess.mu.Unlock()
+		_ = dc.Close()
+		return
+	}
 	sess.ctrlDC = dc
 	sess.mu.Unlock()
-	// Connect only once the channel is open, otherwise pa-voice's hello.ok can
-	// arrive first and be dropped, leaving the phone waiting to go live.
-	var once sync.Once
+
+	dc.OnClose(onEnded)
 	dc.OnOpen(func() {
-		once.Do(func() { go func() { _ = b.ConnectUpstream(ctx, sess, dc) }() })
+		err := b.runUpstream(sess, dc)
+		if sess.ctx.Err() != nil {
+			return
+		}
+		if err != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+			if !sess.reported {
+				text := "语音服务未能接通，请稍后再试"
+				if sess.live {
+					text = "语音服务连接中断，请重新拨打"
+				}
+				notice, _ := json.Marshal(map[string]string{"type": "notice", "level": "error", "text": text})
+				_ = dc.SendText(string(notice))
+			}
+			if dc.SendText(`{"type":"state","connection":"ended","floor":"quiet"}`) != nil {
+				onEnded()
+			}
+		}
+		b.Close(sess)
+		// Let the ordered terminal messages drain before closing the peer.
+		_ = dc.Close()
 	})
 }
 
-// ConnectUpstream opens the loopback WebSocket to pa-voice, performs hello handshake, and bridges audio + control.
-func (b *Bridge) ConnectUpstream(ctx context.Context, sess *Session, ctrlDC *webrtc.DataChannel) error {
+func (b *Bridge) runUpstream(sess *Session, ctrlDC *webrtc.DataChannel) error {
 	if b.voiceWSURL == "" {
 		return errors.New("pa-voice upstream URL not configured")
 	}
-	conn, _, err := b.dialer.DialContext(ctx, b.voiceWSURL, nil)
+	conn, _, err := b.dialer.DialContext(sess.ctx, b.voiceWSURL, nil)
 	if err != nil {
 		return err
 	}
@@ -267,9 +304,12 @@ func (b *Bridge) ConnectUpstream(ctx context.Context, sess *Session, ctrlDC *web
 	if tok != "" {
 		hello["token"] = tok
 	}
+	sess.mu.Lock()
 	if sess.ResumeToken != "" {
 		hello["resumeToken"] = sess.ResumeToken
 	}
+	sess.mu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if err := conn.WriteJSON(hello); err != nil {
 		_ = conn.Close()
 		return err
@@ -287,31 +327,32 @@ func (b *Bridge) ConnectUpstream(ctx context.Context, sess *Session, ctrlDC *web
 	sess.mu.Unlock()
 	go runUpstreamWriter(sess.ctx, conn, box)
 
-	go func() {
-		defer b.CloseSession(sess.SessionID)
-		for {
-			msgType, payload, err := conn.ReadMessage()
-			if err != nil {
-				return
+	for {
+		msgType, payload, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		switch msgType {
+		case websocket.TextMessage:
+			if !b.handleVoiceText(sess, payload) {
+				if sess.playback == nil {
+					return errors.New("invalid voice output rate")
+				}
+				continue
 			}
-			switch msgType {
-			case websocket.TextMessage:
-				if !b.handleVoiceText(sess, payload) {
-					continue
-				}
-				if ctrlDC != nil && ctrlDC.ReadyState() == webrtc.DataChannelStateOpen {
-					_ = ctrlDC.SendText(string(payload))
-				}
-			case websocket.BinaryMessage:
-				frame, err := DecodeDownlinkFrame(payload)
-				if err != nil || len(frame.PCM) == 0 || sess.playback == nil {
-					continue
-				}
+			if err := ctrlDC.SendText(string(payload)); err != nil {
+				return err
+			}
+			if sess.ended {
+				return nil
+			}
+		case websocket.BinaryMessage:
+			frame, err := DecodeDownlinkFrame(payload)
+			if err == nil && len(frame.PCM) > 0 && sess.playback != nil {
 				sess.playback.Push(frame)
 			}
 		}
-	}()
-	return nil
+	}
 }
 
 // handleVoiceText applies pa-voice playback control messages locally. It
@@ -322,10 +363,24 @@ func (b *Bridge) handleVoiceText(s *Session, raw []byte) bool {
 		Epoch      uint32 `json:"epoch"`
 		OutputID   string `json:"outputId"`
 		OutputRate int    `json:"outputRate"`
+		Connection string `json:"connection"`
+		Level      string `json:"level"`
 		On         bool   `json:"on"`
 	}
 	if json.Unmarshal(raw, &m) != nil {
 		return true
+	}
+	switch m.Type {
+	case "state":
+		if m.Connection == "live" {
+			s.live = true
+			s.reported = false
+		}
+		s.ended = m.Connection == "ended"
+	case "notice":
+		if m.Level == "error" || (!s.live && m.Level == "warn") {
+			s.reported = true
+		}
 	}
 	if s.playback == nil {
 		if m.Type != "hello.ok" {
@@ -336,7 +391,6 @@ func (b *Bridge) handleVoiceText(s *Session, raw []byte) bool {
 			s.playback = newPlaybackQueue(m.OutputRate)
 		default:
 			// An unusable handshake must not mark the call live on the phone.
-			_ = s.upstream.Close()
 			return false
 		}
 		s.playback.Reset(m.Epoch)
@@ -489,17 +543,43 @@ func (b *Bridge) pumpUplinkOpus(ctx context.Context, sess *Session, remote *webr
 	}
 }
 
+// Hangup is sent over both the control channel and rtc.close. Flush it once
+// before tearing down the socket so pa-voice needn't wait out its detach grace.
+func (sess *Session) Hangup() {
+	sess.hangup.Do(func() {
+		sess.mu.Lock()
+		box, closed := sess.outbox, sess.closed
+		sess.mu.Unlock()
+		if closed || box == nil {
+			return
+		}
+		written := make(chan struct{})
+		timeout := time.NewTimer(250 * time.Millisecond)
+		defer timeout.Stop()
+		select {
+		case box <- upstreamMsg{websocket.TextMessage, []byte(`{"type":"hangup"}`), written}:
+		case <-sess.ctx.Done():
+			return
+		case <-timeout.C:
+			return
+		}
+		select {
+		case <-written:
+		case <-sess.ctx.Done():
+		case <-timeout.C:
+		}
+	})
+}
+
 // HandleControl forwards a JSON control event from mobile/web DataChannel to pa-voice upstream.
-func (b *Bridge) HandleControl(sessionID string, raw []byte) error {
+func (sess *Session) HandleControl(raw []byte) error {
 	var evt ControlEvent
 	if err := json.Unmarshal(raw, &evt); err != nil {
 		return err
 	}
-	b.mu.RLock()
-	sess := b.sessions[sessionID]
-	b.mu.RUnlock()
-	if sess == nil {
-		return errors.New("unknown voice session")
+	if evt.Type == "hangup" {
+		sess.Hangup()
+		return nil
 	}
 	if evt.ResumeToken != "" {
 		sess.mu.Lock()
@@ -517,16 +597,19 @@ func (b *Bridge) GetSession(sessionID string) *Session {
 	return b.sessions[sessionID]
 }
 
-// CloseSession closes one voice session and its upstream pa-voice link + ffmpeg pipes.
-func (b *Bridge) CloseSession(sessionID string) {
+// Close releases only this peer. A late reader from an old connection cannot
+// tear down a replacement that happens to reuse the same session ID.
+func (b *Bridge) Close(sess *Session) {
 	b.mu.Lock()
-	sess := b.sessions[sessionID]
-	delete(b.sessions, sessionID)
+	if b.sessions[sess.SessionID] == sess {
+		delete(b.sessions, sess.SessionID)
+	}
 	b.mu.Unlock()
-	if sess == nil {
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
 		return
 	}
-	sess.mu.Lock()
 	sess.closed = true
 	up := sess.upstream
 	sess.upstream = nil
@@ -552,18 +635,18 @@ func (b *Bridge) CloseSession(sessionID string) {
 
 // CloseByDevice tears down all active voice sessions owned by deviceID (called on revoke/disconnect).
 func (b *Bridge) CloseByDevice(deviceID string) int {
-	b.mu.Lock()
-	var ids []string
-	for id, s := range b.sessions {
-		if s.DeviceID == deviceID {
-			ids = append(ids, id)
+	b.mu.RLock()
+	var targets []*Session
+	for _, sess := range b.sessions {
+		if sess.DeviceID == deviceID {
+			targets = append(targets, sess)
 		}
 	}
-	b.mu.Unlock()
-	for _, id := range ids {
-		b.CloseSession(id)
+	b.mu.RUnlock()
+	for _, sess := range targets {
+		b.Close(sess)
 	}
-	return len(ids)
+	return len(targets)
 }
 
 // ActiveCount returns the number of active voice sessions.

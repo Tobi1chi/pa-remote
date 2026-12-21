@@ -5,6 +5,7 @@ import { createHttpRoutes, PaRemoteService, resolveConfig, type PaRemoteConfig, 
 import type { HttpRouteOptions } from "../core/http.ts";
 import { createMobileSense, type MobileSenseGateway } from "../core/mobile-sense.ts";
 import type { MobileDashboardServices } from "../core/mobile-dashboard.ts";
+import { createExtensions } from "../core/extensions.ts";
 import { createEdge } from "../core/edge.ts";
 
 interface WebServerLike {
@@ -18,6 +19,7 @@ interface ConnectionLike {
 declare module "@deepseek-ai/cordis" {
   interface Context {
     paRemote: PaRemoteService;
+    paHubExtensions: Pick<ReturnType<typeof createExtensions>,"call"|"register">;
   }
 }
 
@@ -57,6 +59,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   ctx.provide("paRemote", service);
   const signals = createMobileSense(() => ctx.get("paSense") as MobileSenseGateway | undefined);
   const edge = createEdge(resolved);
+  const extensions=createExtensions(edge);
+  ctx.provide("paHubExtensions",{call:extensions.call,register:extensions.register});
   ctx.provide("paMobileEdge", { invoke: edge.invoke });
   ctx.inject(["paSense"], child => {
     const gateway = child.get("paSense") as { register(source: typeof edge.source): () => Promise<void> };
@@ -71,6 +75,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       mobileIdentity: () => ctx.get("paMobileIdentity") as ReturnType<NonNullable<HttpRouteOptions["mobileIdentity"]>>,
       mobileSense: signals.publish,
       edgeSync: edge.sync,
+      extension: extensions.handle,
       mobileDashboard: () => ({
         agentmsg: ctx.get("paAgentmsg") as MobileDashboardServices["agentmsg"],
         sense: ctx.get("paSense") as MobileDashboardServices["sense"],
@@ -83,6 +88,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         try { dispose(); } catch { /* webServer may already be closed */ }
       }
       await signals.clear();
+      extensions.close();
       edge.close();
       await service.stop();
     };

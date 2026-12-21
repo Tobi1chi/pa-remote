@@ -1,5 +1,7 @@
 # pa-remote
 
+[Hub v2 升级、回退、协议样例与排障](docs/hub-v2.md)
+
 DSH-OpenPA 的服务端远程接入与媒体边缘插件：彻底摆脱 Tailscale，以 **P2P 优先（LAN 钉扎 TLS 直连 → WebRTC ICE P2P → 零知识中继兜底）** 与 **全程端到端加密（`Noise_IK_25519_ChaChaPoly_SHA256` + SDP-over-Noise + DTLS-SRTP）** 统一承载：
 
 1. **冷控制面**：多路复用透传 `/pa-app/*`（对话、审批、附件、配对）与聚合接口；
@@ -25,6 +27,12 @@ npm run test:sidecar
 # 3. 跑 Node 插件联调测试（拉起真实 Go sidecar + SVG 二维码 + 统一 app.sqlite + 设备吊销）
 npm test
 ```
+
+## 语音连接与结束
+
+手机和主机通过 `pa-voice-ctrl` 交换通话状态。收到 `hello.ok` 后仍要等待 `state.connection=live`。如果 pa-voice 连接建立失败或通话中 WebSocket 异常断开，sidecar 优先保留已有的错误或忙线提示，缺少提示时补发简短的错误说明，随后发送 `state.connection=ended`。正常结束只转发一次结束状态。手机主动挂断时，sidecar 会在关闭上游前最多等待 250 毫秒写出挂断消息。
+
+语音 ICE 进入 `Disconnected` 后有 12 秒恢复窗口。期间保留原会话，恢复后继续使用同一条上游连接。进入 `Failed`、明确关闭、控制隧道断开或设备授权撤销时会清理相应资源。浏览器的控制租约仍在断线时立即撤销。
 
 ## 电脑与手机扫码配对
 
@@ -65,3 +73,7 @@ wrangler secret put CF_TURN_API_TOKEN
 ```
 
 请勿使用账号级 API Token 代替 TURN 密钥。主机从 Worker 获取短时 ICE 凭证，再经加密通道交给手机。媒体流不经 Durable Object。参见 [Cloudflare TURN 凭证说明](https://developers.cloudflare.com/realtime/turn/generate-credentials/)。
+
+## 手机运行状态
+
+在 OpenPA 部署目录执行 `node modules/pa-remote/bin/pa-mobile-status.ts --data-dir run/data --hours 48`。该命令以只读方式读取 app.sqlite 的连接、感知分段时钟和命令回执。edge_transfer、edge_command_history 不复制观测值及命令正文，保留窗口 14 天，在有同步时清理。配套的 pa-imgateway/app 写入连接记录。缺失表返回 null。手机与主机的时钟可能不同。

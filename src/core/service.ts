@@ -8,7 +8,19 @@ import { SidecarIpcClient } from "./ipc-client.ts";
 import { UnifiedPairStore, type PairedDevice } from "./pair-store.ts";
 import { qrSvg, qrTerminal } from "./qr.ts";
 
+export interface HubRoute {
+  device: string;
+  path: string;
+  epoch: number;
+  tx: number;
+  rx: number;
+  pendingBytes: number;
+  bytes: Record<string, number>;
+  ice: Record<string, string>;
+}
+
 export interface SidecarStatus {
+  hub?: HubRoute[];
   publicKey: string;
   fingerprint: string;
   certFingerprint: string;
@@ -77,6 +89,7 @@ export interface PairPayload {
 }
 
 export interface PaRemoteStatus {
+  hub?: HubRoute[];
   running: boolean;
   sidecarReady: boolean;
   sidecarError?: string;
@@ -313,6 +326,7 @@ export class PaRemoteService {
       relayUrl: sc?.relayUrl || this.cfg.relayUrl,
       relayConnected: sc?.relayConnected ?? false,
       activeSessions: sc?.activeSessions ?? 0,
+      hub: sc?.hub ?? [],
       onlineDevices: sc?.onlineDevices ?? [],
       devices,
       activeLeases: sc?.activeLeases ?? [],
