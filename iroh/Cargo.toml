@@ -13,12 +13,17 @@ noq = { version = "=1.7.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "io-std", "net", "time", "macros"] }
 serde_json = "1"
 anyhow = "1"
+kodecs-opus = "=0.1.7"
 futures-lite = "2"
+moq-net = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", features = ["async"] }
+moq-transport-iroh = { git = "https://github.com/n0-computer/iroh-live", rev = "f17a5d50fafec228ebb314f502af4d5b0af850ee" }
 
 [profile.dev]
 debug = 0
 incremental = false
 
+[profile.dev.package.kodecs-opus]
+opt-level = 3
 [profile.release]
 strip = true
 opt-level = "s"

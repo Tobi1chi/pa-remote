@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/webrtc/v4"
 
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/browser"
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/control"
@@ -33,12 +32,10 @@ type Config struct {
 	StateDir           string
 	DSHUpstream        string // e.g. "http://127.0.0.1:8765"
 	VoiceUpstreamWS    string // e.g. "ws://127.0.0.1:8787/ws"
-	VoiceToken         string // optional pa-voice access token
 	BrowserDisplay     string // e.g. ":97"
 	BrowserWidth       int    // default 1440
 	BrowserHeight      int    // default 900
 	BrowserFPS         int    // default 20
-	BrowserRFBAddr     string // default "127.0.0.1:5997"
 	BrowserCDPPort     int    // default 47831
 	BrowserTestPattern bool   // optional lavfi testsrc fallback for headless verification
 	LanListenAddr      string // e.g. ":8790" (empty disables LAN listener)
@@ -60,47 +57,6 @@ type handshakeHostMeta struct {
 	Version int    `json:"v"`
 }
 
-// RTCOfferRequest describes one WebRTC offer (either over Noise IK from mobile or over IPC from pa-ui web).
-type RTCOfferRequest struct {
-	SessionID   string `json:"sessionId"`
-	DeviceID    string `json:"deviceId"`
-	Kind        string `json:"kind"` // "browser" | "voice" | "probe"
-	SDP         string `json:"sdp"`
-	TaskID      string `json:"taskId,omitempty"`
-	WindowID    string `json:"windowId,omitempty"`
-	ResumeToken string `json:"resumeToken,omitempty"`
-	VoiceTicket string `json:"voiceTicket,omitempty"`
-	WaitGather  bool   `json:"waitGather,omitempty"`
-}
-
-// RTCOfferResult is returned to web callers over IPC/HTTP.
-type RTCOfferResult struct {
-	SessionID  string             `json:"sessionId"`
-	Kind       string             `json:"kind"`
-	SDP        string             `json:"sdp"`
-	ICEServers []webrtc.ICEServer `json:"iceServers"`
-}
-
-type managedPC struct {
-	sessionID string
-	deviceID  string
-	kind      string
-	taskID    string
-	windowID  string
-	pc        *webrtc.PeerConnection
-	voice     *voice.Session
-	cancel    context.CancelFunc
-}
-
-func (m *managedPC) close() {
-	if m.cancel != nil {
-		m.cancel()
-	}
-	if m.pc != nil {
-		_ = m.pc.Close()
-	}
-}
-
 // The first authenticated path owns the logical session. Subsequent transports
 // attach to this owner without reopening upstream WebSockets or media peers.
 type peerSession struct {
@@ -115,7 +71,7 @@ type peerSession struct {
 	closeFn   func()
 
 	mu       sync.Mutex
-	pcs      map[string]*managedPC
+	media    map[string]*mediaStream
 	sendMu   sync.Mutex
 	parent   atomic.Pointer[peerSession]
 	input    sync.Mutex
@@ -128,18 +84,12 @@ type peerSession struct {
 	path     string
 }
 
-// The caller holds ps.mu while checking and granting a lease.
-func (ps *peerSession) hasBrowserPeer(taskID, windowID string) bool {
-	for _, peer := range ps.pcs {
-		if peer.kind != "browser" || peer.taskID != taskID || peer.windowID != windowID {
-			continue
-		}
-		switch peer.pc.ConnectionState() {
-		case webrtc.PeerConnectionStateNew, webrtc.PeerConnectionStateConnecting, webrtc.PeerConnectionStateConnected:
-			return true
-		}
-	}
-	return false
+// Only the active Iroh peer with a subscribed MoQ stream may write.
+func (ps *peerSession) videoActive() bool {
+	ps.sendMu.Lock()
+	defer ps.sendMu.Unlock()
+	b := ps.upgrade.Load()
+	return b != nil && ps.active == b.peer && b.videoPath != "" && !ps.dead.Load() && ps.revokeAck == nil
 }
 
 func (ps *peerSession) sendEnvelope(env control.Envelope) error {
@@ -196,10 +146,10 @@ func (ps *peerSession) closeAll() {
 		route.closeFn()
 	}
 	ps.mu.Lock()
-	pcs := ps.pcs
-	ps.pcs = nil
+	streams := ps.media
+	ps.media = nil
 	ps.mu.Unlock()
-	for _, m := range pcs {
+	for _, m := range streams {
 		m.close()
 	}
 	ps.proxy.Close()
@@ -208,8 +158,9 @@ func (ps *peerSession) closeAll() {
 	}
 }
 
-// Server is the star-topology hub (edge_sidecar) connecting LAN, Relay, WebRTC, Control, Browser, Voice, and IPC.
+// Server is the star-topology hub (edge_sidecar) connecting LAN, Relay, Iroh media, Control, Browser, Voice, and IPC.
 type Server struct {
+	probes     sync.Map
 	cfg        Config
 	id         *identity.Identity
 	pairedKeys *identity.PairedKeyStore
@@ -224,7 +175,6 @@ type Server struct {
 
 	mu            sync.RWMutex
 	sessions      map[string]*peerSession // Noise IK sessions
-	webRTCs       map[string]*managedPC   // Direct web/IPC WebRTC sessions
 	revokedEvents []string
 }
 
@@ -248,9 +198,6 @@ func New(cfg Config) (*Server, error) {
 	if cfg.BrowserFPS <= 0 {
 		cfg.BrowserFPS = 20
 	}
-	if cfg.BrowserRFBAddr == "" {
-		cfg.BrowserRFBAddr = "127.0.0.1:5997"
-	}
 	if cfg.BrowserCDPPort <= 0 {
 		cfg.BrowserCDPPort = 47831
 	}
@@ -265,11 +212,7 @@ func New(cfg Config) (*Server, error) {
 		id:         id,
 		pairedKeys: identity.LoadPairedKeys(cfg.StateDir),
 		sessions:   make(map[string]*peerSession),
-		webRTCs:    make(map[string]*managedPC),
 		voice:      voice.NewBridge(cfg.VoiceUpstreamWS),
-	}
-	if cfg.VoiceToken != "" {
-		s.voice.SetVoiceToken(cfg.VoiceToken)
 	}
 	cdpSink := browser.NewCDPInputSink(cfg.BrowserCDPPort)
 	s.browser = browser.NewManager(func(l browser.Lease, reason string) {
@@ -321,23 +264,18 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close shuts down LAN HTTP, IPC, WebRTC sessions, and all active peer sessions.
+// Close shuts down LAN HTTP, IPC, Iroh media sessions, and all active peer sessions.
 func (s *Server) Close() {
 	s.mu.Lock()
 	all := s.sessions
 	s.sessions = make(map[string]*peerSession)
-	webPCs := s.webRTCs
-	s.webRTCs = make(map[string]*managedPC)
+
 	s.mu.Unlock()
 
 	for _, ps := range all {
 		s.browser.RevokeByDevice(ps.deviceID, "server-shutdown")
 		s.voice.CloseByDevice(ps.deviceID)
 		ps.closeAll()
-	}
-	for _, m := range webPCs {
-		s.browser.RevokeByDevice(m.deviceID, "server-shutdown")
-		m.close()
 	}
 	if s.lanHTTP != nil {
 		_ = s.lanHTTP.Close()
@@ -350,7 +288,7 @@ func (s *Server) Close() {
 // Status returns a structured snapshot for DSH plugin / desktop UI.
 func (s *Server) Status() map[string]any {
 	s.mu.RLock()
-	activeSessions := len(s.webRTCs)
+	activeSessions := 0
 	var routes []map[string]any
 	devices := make([]string, 0, len(s.sessions))
 	for _, ps := range s.sessions {
@@ -358,7 +296,7 @@ func (s *Server) Status() map[string]any {
 			continue
 		}
 		snapshot := ps.snapshot()
-		snapshot["ice"] = ps.mediaRoutes()
+		snapshot["media"] = ps.mediaRoutes()
 		routes = append(routes, snapshot)
 		if ps.offline.Load() {
 			continue
@@ -368,7 +306,7 @@ func (s *Server) Status() map[string]any {
 			devices = append(devices, ps.deviceID)
 		}
 	}
-	webRTCCount := len(s.webRTCs)
+
 	s.mu.RUnlock()
 
 	scheme := "https"
@@ -399,14 +337,13 @@ func (s *Server) Status() map[string]any {
 		"relayUrl":        s.cfg.RelayURL,
 		"relayConnected":  relayConnected,
 		"activeSessions":  activeSessions, "hub": routes,
-		"activeWebRTC":  webRTCCount,
 		"onlineDevices": devices,
 		"activeLeases":  s.browser.ActiveLeases(),
 		"activeVoice":   s.voice.ActiveCount(),
 	}
 }
 
-// RevokeDevice immediately tears down control sessions, WebRTC PCs, browser leases, and voice calls for deviceID (GT-02/GT-04).
+// RevokeDevice immediately tears down control sessions, Iroh media streams, browser leases, and voice calls for deviceID (GT-02/GT-04).
 func (s *Server) RevokeDevice(deviceID string) int {
 	if deviceID == "" {
 		return 0
@@ -424,23 +361,13 @@ func (s *Server) RevokeDevice(deviceID string) int {
 			delete(s.sessions, id)
 		}
 	}
-	var webTargets []*managedPC
-	for id, m := range s.webRTCs {
-		if m.deviceID == deviceID {
-			webTargets = append(webTargets, m)
-			delete(s.webRTCs, id)
-		}
-	}
 	s.mu.Unlock()
 
 	s.browser.RevokeByDevice(deviceID, "device-revoked")
 	for _, ps := range targets {
 		ps.revoke()
 	}
-	for _, m := range webTargets {
-		m.close()
-	}
-	return len(targets) + len(webTargets)
+	return len(targets)
 }
 
 func (s *Server) registerIPCHandlers() {
@@ -475,9 +402,21 @@ func (s *Server) registerIPCHandlers() {
 			}
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
-			if !ps.hasBrowserPeer(p.TaskID, p.WindowID) {
+			var screen *mediaStream
+			for _, m := range ps.media {
+				if m.kind == "browser" && m.taskID == p.TaskID && m.windowID == p.WindowID {
+					screen = m
+					break
+				}
+			}
+			if screen == nil || !ps.videoActive() {
 				return map[string]any{"granted": false}, nil
 			}
+			if err := s.browser.GrantLease(p.Lease); err != nil {
+				return nil, err
+			}
+			screen.leaseToken = p.LeaseToken
+			return map[string]any{"granted": true, "lease": p.Lease}, nil
 		}
 		if err := s.browser.GrantLease(p.Lease); err != nil {
 			return nil, err
@@ -511,49 +450,7 @@ func (s *Server) registerIPCHandlers() {
 		return map[string]any{"leases": s.browser.ActiveLeases(), "sessionAlive": alive}, nil
 	})
 
-	// Web-side authenticated WebRTC signaling over 0600 Unix socket IPC (used by pa-ui /pa-remote/rtc/*).
-	s.ipcSrv.Handle("rtc.offer", func(ctx context.Context, params json.RawMessage) (any, error) {
-		var req RTCOfferRequest
-		if err := json.Unmarshal(params, &req); err != nil || req.SDP == "" {
-			return nil, ipc.ErrBadParams
-		}
-		if req.SessionID == "" {
-			req.SessionID = fmt.Sprintf("web-rtc-%d", time.Now().UnixNano())
-		}
-		if req.DeviceID == "" {
-			req.DeviceID = "web-desktop"
-		}
-		if req.Kind == "" {
-			req.Kind = "probe"
-		}
-		req.WaitGather = true
-		return s.CreateWebRTCSession(ctx, req)
-	})
-	s.ipcSrv.Handle("rtc.ice", func(_ context.Context, params json.RawMessage) (any, error) {
-		var p struct {
-			SessionID     string `json:"sessionId"`
-			Candidate     string `json:"candidate"`
-			SDPMid        string `json:"sdpMid"`
-			SDPMLineIndex uint16 `json:"sdpMLineIndex"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
-			return nil, ipc.ErrBadParams
-		}
-		if err := s.AddWebRTCIce(p.SessionID, p.Candidate, p.SDPMid, p.SDPMLineIndex); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true}, nil
-	})
-	s.ipcSrv.Handle("rtc.close", func(_ context.Context, params json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"sessionId"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
-			return nil, ipc.ErrBadParams
-		}
-		closed := s.CloseWebRTCSession(p.SessionID)
-		return map[string]any{"closed": closed}, nil
-	})
+	s.ipcSrv.Handle("hub.probe", s.probe)
 }
 
 func (s *Server) startLAN(ctx context.Context) error {
@@ -652,7 +549,7 @@ func (s *Server) serveNoiseWebSocket(ctx context.Context, conn *websocket.Conn) 
 		proxy:    control.NewProxy(s.cfg.DSHUpstream),
 		sendRaw:  sendBin,
 		closeFn:  func() { _ = conn.Close() },
-		pcs:      make(map[string]*managedPC),
+		media:    make(map[string]*mediaStream),
 	}
 	s.mu.Lock()
 	s.sessions[sessionID] = ps
@@ -697,7 +594,7 @@ func (s *Server) handleRelayBlob(peerID string, blob []byte) {
 			noise:    noiseSess,
 			proxy:    control.NewProxy(s.cfg.DSHUpstream),
 			sendRaw:  func(ct []byte) error { return s.relay.SendBlob(peerID, ct) },
-			pcs:      make(map[string]*managedPC),
+			media:    make(map[string]*mediaStream),
 		}
 		s.mu.Lock()
 		s.sessions[sessionID] = ps
@@ -759,383 +656,8 @@ func (s *Server) dispatchBusiness(ctx context.Context, ps *peerSession, env cont
 		go ps.proxy.OpenWS(ctx, ps.deviceID, env, ps.sendEnvelope)
 	case "ws.text", "ws.bin", "ws.close":
 		ps.proxy.ForwardWS(env)
-	case "rtc.ice_servers":
-		go s.handleNoiseRTCIceServers(ctx, ps, env)
-	case "rtc.offer":
-		// Reserve the voice ID before dispatch so rtc.close can cancel an
-		// in-flight offer without blocking other messages on the Noise tunnel.
-		var pending *managedPC
-		if env.Kind == "voice" {
-			if env.SessionID == "" || env.SDP == "" {
-				return nil
-			}
-			ps.mu.Lock()
-			if ps.pcs == nil || ps.pcs[env.SessionID] != nil {
-				ps.mu.Unlock()
-				return nil
-			}
-			pending = &managedPC{sessionID: env.SessionID, kind: env.Kind}
-			ps.pcs[env.SessionID] = pending
-			ps.mu.Unlock()
-		}
-		go s.handleNoiseRTCOffer(ctx, ps, env, pending)
-	case "rtc.ice":
-		s.handleNoiseRTCIce(ps, env)
-	case "rtc.close":
-		s.closeNoiseRTC(ps, env.SessionID)
+	case "media.open", "media.close", "media.input", "media.control", "media.pong", "media.probe":
+		return s.handleMedia(ps, env)
 	}
 	return nil
-}
-
-func (s *Server) fetchICEServers(ctx context.Context) []webrtc.ICEServer {
-	if s.relay != nil {
-		return s.relay.FetchICEServers(ctx)
-	}
-	return []webrtc.ICEServer{{URLs: []string{"stun:stun.cloudflare.com:3478"}}}
-}
-
-func (s *Server) handleNoiseRTCIceServers(ctx context.Context, ps *peerSession, env control.Envelope) {
-	servers := s.fetchICEServers(ctx)
-	_ = ps.sendEnvelope(control.Envelope{
-		Type:       "rtc.ice_servers",
-		ID:         env.ID,
-		ICEServers: servers,
-	})
-}
-
-// buildPeerConnection wires real browser H.264/RFB, bidirectional voice Opus, or probe DataChannel on Pion WebRTC.
-func (s *Server) buildPeerConnection(
-	ctx context.Context,
-	req RTCOfferRequest,
-	onICE func(c webrtc.ICECandidateInit),
-	onCleanup func(*managedPC),
-) (*managedPC, []webrtc.ICEServer, string, error) {
-	iceServers := s.fetchICEServers(ctx)
-
-	var settings webrtc.SettingEngine
-	if req.Kind == "voice" {
-		// Match the phone's recovery window after ICE enters Disconnected.
-		settings.SetICETimeouts(5*time.Second, 12*time.Second, 2*time.Second)
-	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
-	if err != nil {
-		return nil, nil, "", err
-	}
-	pcCtx, pcCancel := context.WithCancel(context.Background())
-	mpc := &managedPC{
-		sessionID: req.SessionID,
-		deviceID:  req.DeviceID,
-		kind:      req.Kind,
-		taskID:    req.TaskID,
-		windowID:  req.WindowID,
-		pc:        pc,
-		cancel:    pcCancel,
-	}
-
-	if onICE != nil {
-		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-			if c != nil {
-				onICE(c.ToJSON())
-			}
-		})
-	}
-
-	var browserVideo *webrtc.TrackLocalStaticSample
-
-	switch req.Kind {
-	case "browser":
-		track, err := browser.AttachVideoTrack(pc)
-		if err != nil {
-			mpc.close()
-			return nil, nil, "", err
-		}
-		browserVideo = track
-	case "voice":
-		vs, err := s.voice.AttachTracks(pcCtx, pc, req.SessionID, req.DeviceID, req.ResumeToken, req.VoiceTicket)
-		if err != nil {
-			mpc.close()
-			return nil, nil, "", err
-		}
-		mpc.voice = vs
-		mpc.cancel = func() {
-			pcCancel()
-			s.voice.Close(vs)
-		}
-	}
-
-	var streamOnce sync.Once
-	startBrowserStream := func() {
-		if browserVideo == nil {
-			return
-		}
-		streamOnce.Do(func() {
-			_ = browser.StartH264Stream(pcCtx, browser.StreamConfig{
-				Display:     s.cfg.BrowserDisplay,
-				Width:       s.cfg.BrowserWidth,
-				Height:      s.cfg.BrowserHeight,
-				FPS:         s.cfg.BrowserFPS,
-				TestPattern: s.cfg.BrowserTestPattern,
-			}, browserVideo)
-		})
-	}
-
-	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		switch state {
-		case webrtc.PeerConnectionStateConnected:
-			if req.Kind == "browser" {
-				startBrowserStream()
-			}
-		case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-			if req.Kind == "voice" && state == webrtc.PeerConnectionStateDisconnected {
-				return // Pion transitions to Connected on recovery or Failed on expiry.
-			}
-			mpc.cancel()
-			if onCleanup != nil {
-				onCleanup(mpc)
-			}
-			if req.Kind == "browser" {
-				s.browser.RevokeByDevice(req.DeviceID, "webrtc-"+strings.ToLower(state.String()))
-			}
-			if req.Kind == "voice" && state == webrtc.PeerConnectionStateFailed {
-				_ = pc.Close()
-			}
-		}
-	})
-
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		switch dc.Label() {
-		case "browser-input":
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				var evt browser.InputEvent
-				if err := json.Unmarshal(msg.Data, &evt); err != nil {
-					return
-				}
-				if err := s.browser.HandleInput(req.DeviceID, req.TaskID, req.WindowID, evt); err != nil {
-					_ = dc.SendText(`{"ok":false,"error":"read-only"}`)
-				} else {
-					_ = dc.SendText(`{"ok":true}`)
-				}
-			})
-		case "rfb-tunnel":
-			s.browser.AttachRFBTunnel(pcCtx, dc, s.cfg.BrowserRFBAddr, req.DeviceID, req.TaskID, req.WindowID)
-		case "pa-voice-ctrl":
-			if mpc.voice == nil {
-				return
-			}
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				_ = mpc.voice.HandleControl(msg.Data)
-			})
-			s.voice.SetControlChannel(mpc.voice, dc, mpc.close)
-		case "pa-probe":
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				text := string(msg.Data)
-				if strings.HasPrefix(text, "ping:") {
-					_ = dc.SendText("pong:" + strings.TrimPrefix(text, "ping:"))
-				} else {
-					_ = dc.SendText("echo:" + text)
-				}
-			})
-		}
-	})
-
-	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: req.SDP}); err != nil {
-		mpc.close()
-		return nil, nil, "", err
-	}
-	answer, err := pc.CreateAnswer(nil)
-	if err != nil {
-		mpc.close()
-		return nil, nil, "", err
-	}
-	gatherComplete := webrtc.GatheringCompletePromise(pc)
-	if err := pc.SetLocalDescription(answer); err != nil {
-		mpc.close()
-		return nil, nil, "", err
-	}
-	if req.WaitGather {
-		select {
-		case <-gatherComplete:
-		case <-time.After(2 * time.Second):
-		case <-ctx.Done():
-		}
-	}
-	local := pc.LocalDescription()
-	if local == nil {
-		mpc.close()
-		return nil, nil, "", errors.New("missing local SDP description")
-	}
-	return mpc, iceServers, local.SDP, nil
-}
-
-// CreateWebRTCSession handles a direct authenticated web/IPC WebRTC offer (browser, voice, or probe).
-func (s *Server) CreateWebRTCSession(ctx context.Context, req RTCOfferRequest) (*RTCOfferResult, error) {
-	mpc, iceServers, sdp, err := s.buildPeerConnection(ctx, req, nil, func(closed *managedPC) {
-		s.mu.Lock()
-		if s.webRTCs[req.SessionID] == closed {
-			delete(s.webRTCs, req.SessionID)
-		}
-		s.mu.Unlock()
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	old := s.webRTCs[req.SessionID]
-	s.webRTCs[req.SessionID] = mpc
-	s.mu.Unlock()
-	if old != nil {
-		old.close()
-	}
-
-	return &RTCOfferResult{
-		SessionID:  req.SessionID,
-		Kind:       req.Kind,
-		SDP:        sdp,
-		ICEServers: iceServers,
-	}, nil
-}
-
-// AddWebRTCIce adds a trickle ICE candidate to an active web/IPC WebRTC session.
-func (s *Server) AddWebRTCIce(sessionID, candidate, sdpMid string, sdpMLineIndex uint16) error {
-	s.mu.RLock()
-	mpc := s.webRTCs[sessionID]
-	s.mu.RUnlock()
-	if mpc == nil {
-		return errors.New("unknown rtc session")
-	}
-	if candidate == "" {
-		return nil
-	}
-	return mpc.pc.AddICECandidate(webrtc.ICECandidateInit{
-		Candidate:     candidate,
-		SDPMid:        &sdpMid,
-		SDPMLineIndex: &sdpMLineIndex,
-	})
-}
-
-// CloseWebRTCSession closes an active web/IPC WebRTC session and revokes associated browser/voice resources.
-func (s *Server) CloseWebRTCSession(sessionID string) bool {
-	s.mu.Lock()
-	mpc := s.webRTCs[sessionID]
-	delete(s.webRTCs, sessionID)
-	s.mu.Unlock()
-	if mpc == nil {
-		return false
-	}
-	if mpc.kind == "browser" {
-		s.browser.RevokeByDevice(mpc.deviceID, "webrtc-closed")
-	}
-	if mpc.voice != nil {
-		mpc.voice.Hangup()
-	}
-	mpc.close()
-	return true
-}
-
-// handleNoiseRTCOffer establishes an on-demand WebRTC PeerConnection with SDP exchanged strictly inside Noise IK (Lock #3).
-func (s *Server) handleNoiseRTCOffer(ctx context.Context, ps *peerSession, env control.Envelope, pending *managedPC) {
-	if env.SessionID == "" || env.SDP == "" {
-		return
-	}
-	req := RTCOfferRequest{
-		SessionID:   env.SessionID,
-		DeviceID:    ps.deviceID,
-		Kind:        env.Kind,
-		SDP:         env.SDP,
-		TaskID:      env.TaskID,
-		WindowID:    env.WindowID,
-		ResumeToken: env.ResumeToken,
-		VoiceTicket: env.VoiceTicket,
-	}
-	if req.Kind == "" {
-		req.Kind = "browser"
-	}
-	mpc, iceServers, sdp, err := s.buildPeerConnection(ctx, req, func(ci webrtc.ICECandidateInit) {
-		mid := ""
-		var idx uint16
-		if ci.SDPMid != nil {
-			mid = *ci.SDPMid
-		}
-		if ci.SDPMLineIndex != nil {
-			idx = *ci.SDPMLineIndex
-		}
-		_ = ps.sendEnvelope(control.Envelope{
-			Type:          "rtc.ice",
-			SessionID:     env.SessionID,
-			Candidate:     ci.Candidate,
-			SDPMid:        mid,
-			SDPMLineIndex: idx,
-		})
-	}, func(closed *managedPC) {
-		ps.mu.Lock()
-		if ps.pcs[env.SessionID] == closed {
-			delete(ps.pcs, env.SessionID)
-		}
-		ps.mu.Unlock()
-	})
-	ps.mu.Lock()
-	old := ps.pcs[env.SessionID]
-	if ps.pcs == nil || (pending != nil && old != pending) {
-		ps.mu.Unlock()
-		if mpc != nil {
-			mpc.close()
-		}
-		return
-	}
-	if err != nil {
-		if pending != nil {
-			delete(ps.pcs, env.SessionID)
-		}
-		ps.mu.Unlock()
-		if pending != nil {
-			_ = ps.sendEnvelope(control.Envelope{Type: "rtc.close", SessionID: env.SessionID})
-		}
-		return
-	}
-	ps.pcs[env.SessionID] = mpc
-	ps.mu.Unlock()
-	if old != nil {
-		old.close()
-	}
-
-	if err := ps.sendEnvelope(control.Envelope{
-		Type:       "rtc.answer",
-		SessionID:  env.SessionID,
-		SDP:        sdp,
-		ICEServers: iceServers,
-	}); err != nil {
-		mpc.close()
-	}
-}
-
-func (s *Server) handleNoiseRTCIce(ps *peerSession, env control.Envelope) {
-	ps.mu.Lock()
-	mpc := ps.pcs[env.SessionID]
-	ps.mu.Unlock()
-	if mpc == nil || mpc.pc == nil || env.Candidate == "" {
-		return
-	}
-	mid := env.SDPMid
-	idx := env.SDPMLineIndex
-	_ = mpc.pc.AddICECandidate(webrtc.ICECandidateInit{
-		Candidate:     env.Candidate,
-		SDPMid:        &mid,
-		SDPMLineIndex: &idx,
-	})
-}
-
-func (s *Server) closeNoiseRTC(ps *peerSession, sessionID string) {
-	ps.mu.Lock()
-	mpc := ps.pcs[sessionID]
-	delete(ps.pcs, sessionID)
-	ps.mu.Unlock()
-	if mpc != nil {
-		if mpc.kind == "browser" {
-			s.browser.RevokeByDevice(mpc.deviceID, "webrtc-closed")
-		}
-		if mpc.voice != nil {
-			mpc.voice.Hangup()
-		}
-		mpc.close()
-	}
 }

@@ -41,7 +41,7 @@ func (s *Session) Count(path, stream, dir string, n int) {
 }
 func Kind(e control.Envelope) string {
 	switch {
-	case strings.HasPrefix(e.Type, "rtc."), strings.HasPrefix(e.Type, "hub."):
+	case strings.HasPrefix(e.Type, "media."), strings.HasPrefix(e.Type, "hub."):
 		return "control"
 	case strings.Contains(e.Path, "/files"), strings.HasPrefix(e.ID, "file-"):
 		return "bulk"

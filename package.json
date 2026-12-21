@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (Rust Iroh data transport, Go WebRTC media, TS Cordis shell).",
+  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (Rust Iroh, Opus datagrams, H.264 over MoQ, Go sidecar, TS Cordis shell).",
   "license": "MIT",
   "engines": {
     "node": ">=24.9.0",

@@ -11,7 +11,7 @@ import (
 // buffer it, play it at the right speed, drop it on "flush", lower it on
 // "duck" and report progress with "playback" events. The browser client does
 // this in packages/web/lib/playback.js; this is the same logic for the
-// WebRTC bridge, where the "speaker" is the Opus encoder fed every 20 ms.
+// Iroh bridge, where the "speaker" is the Opus encoder fed every 20 ms.
 
 const (
 	startBufferMs = 60

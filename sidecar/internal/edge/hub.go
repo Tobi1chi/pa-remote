@@ -11,7 +11,6 @@ import (
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/control"
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/hub"
 	"github.com/google/uuid"
-	"github.com/pion/webrtc/v4"
 )
 
 func (p *peerSession) write(b []byte) error {
@@ -38,26 +37,20 @@ func (p *peerSession) raw(value any) error {
 func (p *peerSession) mediaRoutes() map[string]string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	result := map[string]string{}
-	for _, m := range p.pcs {
-		if m.pc == nil || m.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
-			continue
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	routes := map[string]string{}
+	for _, stream := range p.media {
+		route := p.wire.Path
+		if stream.kind == "browser" {
+			route = ""
+			if b := p.upgrade.Load(); b != nil {
+				route = b.videoPath
+			}
 		}
-		sctp := m.pc.SCTP()
-		if sctp == nil || sctp.Transport() == nil {
-			continue
-		}
-		pair, err := sctp.Transport().ICETransport().GetSelectedCandidatePair()
-		if err != nil || pair == nil {
-			continue
-		}
-		route := pair.Local.Typ.String() + "/" + pair.Remote.Typ.String()
-		if pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
-			route = "TURN " + route
-		}
-		result[m.kind] = route
+		routes[stream.kind] = strings.TrimSpace(stream.transport() + " " + route)
 	}
-	return result
+	return routes
 }
 func (p *peerSession) snapshot() map[string]any {
 	p.sendMu.Lock()
@@ -135,7 +128,7 @@ func (s *Server) lost(p *peerSession) {
 		})
 	}
 	root.sendMu.Unlock()
-	s.browser.RevokeByDevice(root.deviceID, "transport-lost")
+	s.endBrowser(root, "transport-lost")
 	if !suspended {
 		s.forget(root)
 		root.closeAll()
@@ -323,10 +316,7 @@ func (s *Server) acceptPacket(ctx context.Context, p *peerSession, b []byte) err
 	if env.Type == "hub.iroh" && h.ID != "" {
 		return s.offerIroh(root, env)
 	}
-	if env.Kind == "hub" && env.Type == "rtc.offer" {
-		// Pre-Iroh v2 clients can keep using the current authenticated path.
-		return root.sendEnvelope(control.Envelope{Type: "rtc.close", SessionID: env.SessionID})
-	}
+
 	return s.dispatchBusiness(ctx, root, env)
 }
 

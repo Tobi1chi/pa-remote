@@ -17,11 +17,10 @@ func main() {
 	stateDir := flag.String("state-dir", "", "directory for persistent host.key and TLS cert")
 	dshUpstream := flag.String("dsh-upstream", "http://127.0.0.1:8765", "local DSH webServer loopback URL")
 	voiceUpstream := flag.String("voice-upstream", "ws://127.0.0.1:8787/ws", "local pa-voice loopback WS URL")
-	browserDisplay := flag.String("browser-display", ":97", "Xvfb display for pa-browser H.264 WebRTC capture")
+	browserDisplay := flag.String("browser-display", ":97", "Xvfb display for pa-browser H.264 MoQ capture")
 	browserWidth := flag.Int("browser-width", 1440, "pa-browser display width")
 	browserHeight := flag.Int("browser-height", 900, "pa-browser display height")
 	browserFPS := flag.Int("browser-fps", 20, "pa-browser H.264 framerate")
-	browserRFB := flag.String("browser-rfb", "127.0.0.1:5997", "pa-browser local RFB address")
 	browserCDP := flag.Int("browser-cdp", 47831, "pa-browser local CDP port")
 	browserTestPattern := flag.Bool("browser-test-pattern", false, "use ffmpeg lavfi testsrc instead of x11grab (dev/testing)")
 	lanListen := flag.String("lan-listen", ":8790", "LAN listen address (empty to disable)")
@@ -48,12 +47,10 @@ func main() {
 		StateDir:           *stateDir,
 		DSHUpstream:        *dshUpstream,
 		VoiceUpstreamWS:    *voiceUpstream,
-		VoiceToken:         os.Getenv("PA_VOICE_TOKEN"),
 		BrowserDisplay:     *browserDisplay,
 		BrowserWidth:       *browserWidth,
 		BrowserHeight:      *browserHeight,
 		BrowserFPS:         *browserFPS,
-		BrowserRFBAddr:     *browserRFB,
 		BrowserCDPPort:     *browserCDP,
 		BrowserTestPattern: *browserTestPattern,
 		LanListenAddr:      *lanListen,

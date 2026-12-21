@@ -33,7 +33,7 @@ export const Config = Schema.object({
   voiceUpstream: Schema.string().description("本地 pa-voice 回环 WS 地址，如 ws://127.0.0.1:8787/ws"),
   lanListen: Schema.string().description("局域网加密边缘监听地址，默认 :8790"),
   plainLan: Schema.boolean().description("仅用于本地测试：关闭局域网自签 TLS"),
-  relayUrl: Schema.string().description("零知识云端引导与 TURN 中继基址（如 Cloudflare Worker 自定义域名）"),
+  relayUrl: Schema.string().description("加密控制通道的引导与恢复基址（如 Cloudflare Worker 自定义域名）"),
   relayAccessToken: Schema.string().description("云端中继防刷访问令牌（与主机端 E2EE 密钥隔离）"),
   sidecarBin: Schema.string().description("Go sidecar 二进制路径，默认使用插件内置 bin/pa-remote-sidecar"),
 });

@@ -16,7 +16,7 @@ export interface HubRoute {
   rx: number;
   pendingBytes: number;
   bytes: Record<string, number>;
-  ice: Record<string, string>;
+  media: Record<string, string>;
 }
 
 export interface SidecarStatus {
@@ -52,23 +52,6 @@ interface BrowserTakeover {
   lease?: BrowserLease;
   grant?: Promise<{ granted: boolean }>;
   releasing?: boolean;
-}
-
-export interface RtcOfferRequest {
-  sessionId?: string;
-  deviceId?: string;
-  kind?: "browser" | "voice" | "probe";
-  sdp: string;
-  taskId?: string;
-  windowId?: string;
-  resumeToken?: string;
-}
-
-export interface RtcOfferResponse {
-  sessionId: string;
-  kind: string;
-  sdp: string;
-  iceServers: Array<{ urls: string[]; username?: string; credential?: string }>;
 }
 
 export interface PairPayload {
@@ -385,7 +368,7 @@ export class PaRemoteService {
     return this.store.authenticates(deviceId, token);
   }
 
-  /** Unified revocation (GT-02 + GT-04): revokes SQLite token, gateway binding, pa-imgateway-app WS, AND Go sidecar Noise/WebRTC/browser leases. */
+  /** Unified revocation (GT-02 + GT-04): revokes SQLite token, gateway binding, pa-imgateway-app WS, AND Go sidecar Noise/media/browser leases. */
   async revokeDevice(deviceId: string): Promise<{ removed: boolean; kicked: number }> {
     let removed = false;
     if (this.revokeAppAdapter) {
@@ -529,18 +512,8 @@ export class PaRemoteService {
     return true;
   }
 
-  async rtcOffer(req: RtcOfferRequest): Promise<RtcOfferResponse> {
+  async probeHub(): Promise<{path: string; rttMs: number}> {
     if (!this.ipc) throw new Error("pa-remote sidecar 未运行");
-    return this.ipc.call<RtcOfferResponse>("rtc.offer", req, 10_000);
-  }
-
-  async rtcIce(req: { sessionId: string; candidate: string; sdpMid?: string; sdpMLineIndex?: number }): Promise<{ ok: boolean }> {
-    if (!this.ipc) throw new Error("pa-remote sidecar 未运行");
-    return this.ipc.call<{ ok: boolean }>("rtc.ice", req);
-  }
-
-  async rtcClose(sessionId: string): Promise<{ closed: boolean }> {
-    if (!this.ipc) throw new Error("pa-remote sidecar 未运行");
-    return this.ipc.call<{ closed: boolean }>("rtc.close", { sessionId });
+    return this.ipc.call<{path: string; rttMs: number}>("hub.probe", {}, 6000);
   }
 }

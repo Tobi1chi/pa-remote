@@ -330,50 +330,9 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
     },
     {
       kind: "exact",
-      path: "/pa-remote/rtc/offer",
-      handler: wrap(["POST"], async (req, res) => {
-        const body = await readJson(req);
-        if (typeof body.sdp !== "string" || !body.sdp.trim()) {
-          return json(res, 400, { error: "缺少 SDP offer" });
-        }
-        const kind = body.kind === "browser" || body.kind === "voice" || body.kind === "probe" ? body.kind : "probe";
-        const answer = await service.rtcOffer({
-          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
-          deviceId: typeof body.deviceId === "string" ? body.deviceId : "web-desktop",
-          kind,
-          sdp: body.sdp,
-          taskId: typeof body.taskId === "string" ? body.taskId : undefined,
-          windowId: typeof body.windowId === "string" ? body.windowId : undefined,
-          resumeToken: typeof body.resumeToken === "string" ? body.resumeToken : undefined,
-        });
-        json(res, 200, answer);
-      }),
-    },
-    {
-      kind: "exact",
-      path: "/pa-remote/rtc/ice",
-      handler: wrap(["POST"], async (req, res) => {
-        const body = await readJson(req);
-        if (typeof body.sessionId !== "string" || typeof body.candidate !== "string") {
-          return json(res, 400, { error: "缺少 sessionId 或 candidate" });
-        }
-        json(res, 200, await service.rtcIce({
-          sessionId: body.sessionId,
-          candidate: body.candidate,
-          sdpMid: typeof body.sdpMid === "string" ? body.sdpMid : undefined,
-          sdpMLineIndex: typeof body.sdpMLineIndex === "number" ? body.sdpMLineIndex : undefined,
-        }));
-      }),
-    },
-    {
-      kind: "exact",
-      path: "/pa-remote/rtc/session",
-      handler: wrap(["DELETE"], async (req, res) => {
-        const body = await readJson(req);
-        if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
-          return json(res, 400, { error: "缺少 sessionId" });
-        }
-        json(res, 200, await service.rtcClose(body.sessionId.trim()));
+      path: "/pa-remote/hub/probe",
+      handler: wrap(["POST"], async (_req, res) => {
+        json(res, 200, await service.probeHub());
       }),
     },
   ];

@@ -32,19 +32,14 @@ type Envelope struct {
 	Reason  string            `json:"reason,omitempty"`
 	TS      any               `json:"ts,omitempty"`
 
-	// SDP-over-Noise signaling fields (Zero-Trust Lock #3: SDP never travels plaintext).
-	SessionID     string `json:"sessionId,omitempty"`
-	Kind          string `json:"kind,omitempty"`
-	SDP           string `json:"sdp,omitempty"`
-	Candidate     string `json:"candidate,omitempty"`
-	SDPMid        string `json:"sdpMid,omitempty"`
-	SDPMLineIndex uint16 `json:"sdpMLineIndex,omitempty"`
-	TaskID        string `json:"taskId,omitempty"`
-	WindowID      string `json:"windowId,omitempty"`
-	LeaseToken    string `json:"leaseToken,omitempty"`
-	ResumeToken   string `json:"resumeToken,omitempty"`
-	VoiceTicket   string `json:"voiceTicket,omitempty"`
-	ICEServers    any    `json:"iceServers,omitempty"`
+	// Hub media and browser lease messages.
+	SessionID   string `json:"sessionId,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	TaskID      string `json:"taskId,omitempty"`
+	WindowID    string `json:"windowId,omitempty"`
+	LeaseToken  string `json:"leaseToken,omitempty"`
+	ResumeToken string `json:"resumeToken,omitempty"`
+	VoiceTicket string `json:"voiceTicket,omitempty"`
 }
 
 var allowedPathPrefixes = []string{"/pa-app/", "/pa-ui/", "/pa-remote/"}

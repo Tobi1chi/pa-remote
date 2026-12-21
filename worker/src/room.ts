@@ -2,7 +2,7 @@
  * Zero-Knowledge Durable Object room using Cloudflare WebSocket Hibernation API.
  *
  * Security invariants (pa-remote GT-02 / GT-05):
- * - NEVER holds host private keys, device tokens, or plaintext SDP/chat.
+ * - NEVER holds host private keys, device tokens, or plaintext chat.
  * - ONLY forwards opaque base64 Noise IK ciphertext blobs between the single host socket
  *   and connected mobile peer sockets.
  * - Hibernation API bills 0 compute duration while sockets are idle.

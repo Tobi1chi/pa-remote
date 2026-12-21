@@ -17,12 +17,16 @@ import (
 	panoise "github.com/Tobi1chi/pa-remote/sidecar/internal/noise"
 )
 
-// One helper per active mobile path. Credentials and application plaintext
-// never enter the helper. The initial endpoint IDs travel over paired Noise.
+// One helper per active mobile path. It handles encoded media and opaque
+// Noise records, without access to pairing keys. The initial endpoint IDs travel over paired Noise.
 type irohBridge struct {
-	stop context.CancelFunc
-	out  chan []byte
-	ctx  context.Context
+	peer      *peerSession
+	videoPath string // guarded by owner.sendMu
+	lastVoice string
+	lastSeq   uint32
+	stop      context.CancelFunc
+	out       chan []byte
+	ctx       context.Context
 }
 
 const (
@@ -31,6 +35,9 @@ const (
 	irohDirect
 	irohRelay
 	irohRestricted
+	irohVoice
+	irohVideo
+	irohVideoPath
 )
 
 func (b *irohBridge) put(kind byte, data []byte) error {
@@ -59,7 +66,7 @@ func (s *Server) offerIroh(owner *peerSession, env control.Envelope) error {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &irohBridge{stop: cancel, ctx: ctx, out: make(chan []byte, 128)}
+	b := &irohBridge{peer: &peerSession{deviceID: owner.deviceID, closeFn: cancel}, stop: cancel, ctx: ctx, out: make(chan []byte, 128)}
 	if previous := owner.upgrade.Swap(b); previous != nil {
 		previous.stop()
 	}
@@ -67,9 +74,9 @@ func (s *Server) offerIroh(owner *peerSession, env control.Envelope) error {
 	return nil
 }
 func (s *Server) runIroh(owner *peerSession, b *irohBridge, env control.Envelope) {
-	p := &peerSession{deviceID: owner.deviceID, closeFn: b.stop,
-		sendRaw:   func(ct []byte) error { return b.put(irohData, ct) },
-		sendLocal: func(ct []byte) error { return b.put(irohRestricted, ct) }}
+	p := b.peer
+	p.sendRaw = func(ct []byte) error { return b.put(irohData, ct) }
+	p.sendLocal = func(ct []byte) error { return b.put(irohRestricted, ct) }
 	defer func() {
 		b.stop()
 		current := owner.upgrade.CompareAndSwap(b, nil)
@@ -154,6 +161,28 @@ func (s *Server) runIroh(owner *peerSession, b *irohBridge, env control.Envelope
 				owner.wire.Path = route
 			}
 			owner.sendMu.Unlock()
+		case irohVoice:
+			if p.parent.Load() == owner {
+				owner.voicePacket(b, data)
+			}
+		case irohVideoPath:
+			if len(data) == 1 && p.parent.Load() == owner {
+				owner.sendMu.Lock()
+				if data[0] == irohDirect {
+					b.videoPath = "iroh-direct"
+				} else {
+					b.videoPath = "iroh-relay"
+				}
+				owner.sendMu.Unlock()
+			}
+		case irohVideo:
+			// An ended MoQ session does not terminate other Hub traffic.
+			if n == 0 && p.parent.Load() == owner {
+				owner.sendMu.Lock()
+				b.videoPath = ""
+				owner.sendMu.Unlock()
+				s.endBrowser(owner, "video-closed")
+			}
 		case irohData:
 			if p.path == "" {
 				return

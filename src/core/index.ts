@@ -20,8 +20,6 @@ export {
   type BrowserLease,
   type PairPayload,
   type PaRemoteStatus,
-  type RtcOfferRequest,
-  type RtcOfferResponse,
   type SidecarStatus,
 } from "./service.ts";
 export { createHttpRoutes, type WebRoute } from "./http.ts";

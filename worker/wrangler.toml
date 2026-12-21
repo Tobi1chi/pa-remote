@@ -18,6 +18,3 @@ new_sqlite_classes = ["RemoteRoom"]
 #
 # Required secrets (set via `wrangler secret put`):
 #   RELAY_ACCESS_TOKEN      - Required host secret. QR codes contain a peer-only room HMAC.
-# Optional for TURN (STUN works without them):
-#   CF_TURN_TOKEN_ID        - Cloudflare Realtime TURN key ID
-#   CF_TURN_API_TOKEN       - The corresponding TURN key secret, not an account token

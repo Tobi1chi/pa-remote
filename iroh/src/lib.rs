@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use futures_lite::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr,
-    endpoint::{Connection, presets},
+    endpoint::{Connection, QuicTransportConfig, presets},
 };
 use noq::StreamAffinity;
 use tokio::{
@@ -19,18 +19,30 @@ const ADDRESS: u8 = 1;
 const DIRECT: u8 = 2;
 const RELAY: u8 = 3;
 const LOCAL_ONLY: u8 = 4;
+// Realtime Opus packets have their own sequence and timeline. Never put them
+// on the reliable Hub replay queue or let an old packet wait behind a file.
+const DATAGRAM: u8 = 5;
+const VIDEO: u8 = 6;
+const VIDEO_PATH: u8 = 7;
+const VIDEO_LIMIT: usize = 2 * 1024 * 1024;
+mod audio;
+mod video;
+const PCM: u8 = 8;
 
 // Local pipe: kind, then big endian u32 byte count. No control bytes from
 // the network are ever interpreted as address or transport state.
-async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
+async fn read(input: &mut (impl AsyncRead + Unpin), limit: usize) -> Result<Vec<u8>> {
     let size = input.read_u32().await? as usize;
-    ensure!(size <= LIMIT, "oversized packet");
+    ensure!(size <= limit, "oversized packet");
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes).await?;
     Ok(bytes)
 }
 async fn write(output: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() <= LIMIT, "oversized packet");
+    ensure!(
+        bytes.len() <= if kind == VIDEO { VIDEO_LIMIT } else { LIMIT },
+        "oversized packet"
+    );
     let mut frame = Vec::with_capacity(bytes.len() + 5);
     frame.push(kind);
     frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
@@ -46,9 +58,16 @@ async fn connect(
     listen: bool,
     relay_only: bool,
 ) -> Result<(Endpoint, Connection)> {
-    let mut builder = Endpoint::builder(presets::N0).clear_address_lookup();
+    // Detect a vanished endpoint before the call's reconnect grace expires.
+    let config = QuicTransportConfig::builder()
+        .keep_alive_interval(Duration::from_secs(4))
+        .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
+        .build();
+    let mut builder = Endpoint::builder(presets::N0)
+        .clear_address_lookup()
+        .transport_config(config);
     if listen {
-        builder = builder.alpns(vec![ALPN.to_vec()]);
+        builder = builder.alpns(vec![ALPN.to_vec(), moq_transport_iroh::ALPN.to_vec()]);
     }
     if relay_only {
         builder = builder.clear_ip_transports();
@@ -58,7 +77,7 @@ async fn connect(
         write(output, ADDRESS, ep.id().to_string().as_bytes()).await?;
     }
     ensure!(input.read_u8().await? == ADDRESS, "missing peer");
-    let remote = read(input).await?;
+    let remote = read(input, LIMIT).await?;
     let conn = if listen {
         let peer = std::str::from_utf8(&remote)?.parse::<iroh::EndpointId>()?;
         if relay_only {
@@ -72,7 +91,7 @@ async fn connect(
         loop {
             let incoming = ep.accept().await.context("endpoint closed")?;
             if let Ok(conn) = incoming.await {
-                if conn.remote_id() == peer {
+                if conn.remote_id() == peer && conn.alpn() == ALPN {
                     break conn;
                 }
                 conn.close(1u32.into(), b"unpaired");
@@ -92,20 +111,25 @@ pub async fn run(
     relay_only: bool,
 ) -> Result<()> {
     let limit = Duration::from_secs(20);
-    let (_endpoint, conn) =
+    let (endpoint, conn) =
         timeout(limit, connect(&mut input, &mut output, listen, relay_only)).await??;
     let (mut tx, mut rx) = if listen {
         timeout(limit, conn.accept_bi()).await??
     } else {
         conn.open_bi().await?
     };
+    let mut uplink = None;
+    let mut downlink = None;
     let mut paths = conn.paths_stream();
     let mut last = 0;
     let pinned = std::cell::Cell::new(None);
     let (outgoing, mut queue) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let (video_tx, video_in) = tokio::sync::mpsc::channel(4);
+    let (video_out, mut video_rx) = tokio::sync::mpsc::channel(4);
+    let video = video::run(&endpoint, conn.remote_id(), listen, video_in, video_out);
     let receive = async {
         loop {
-            let bytes = read(&mut rx).await?;
+            let bytes = read(&mut rx, LIMIT).await?;
             outgoing.send(bytes).await.context("pipe closed")?;
         }
         #[allow(unreachable_code)]
@@ -114,8 +138,31 @@ pub async fn run(
     let upload = async {
         loop {
             let kind = input.read_u8().await?;
+            let data = read(&mut input, if kind == VIDEO { VIDEO_LIMIT } else { LIMIT }).await?;
+            if kind == VIDEO {
+                if (listen && !data.is_empty()) || (!listen && data.is_empty()) {
+                    let _ = video_tx.try_send(data);
+                }
+                continue;
+            }
+            if kind == PCM && !listen {
+                if uplink.is_none() {
+                    uplink = Some(audio::Uplink::new()?);
+                }
+                if let Some(packet) = uplink.as_mut().and_then(|codec| codec.packet(&data))
+                    && conn.max_datagram_size().is_some_and(|n| packet.len() <= n)
+                {
+                    conn.send_datagram(packet.into())?;
+                }
+                continue;
+            }
+            if kind == DATAGRAM {
+                if conn.max_datagram_size().is_some_and(|n| data.len() <= n) {
+                    conn.send_datagram(data.into())?;
+                }
+                continue;
+            }
             ensure!(kind == DATA || kind == LOCAL_ONLY, "bad packet kind");
-            let data = read(&mut input).await?;
             if kind == LOCAL_ONLY {
                 // Keep retransmissions off relays too. If this path disappears,
                 // close the stream and let the Hub recover via its durable cursor.
@@ -156,14 +203,25 @@ pub async fn run(
                 last = kind;
             }
             tokio::select! {
+                Some((tag,frame))=video_rx.recv()=>{write(&mut output,tag,&frame).await?;},
                 update=paths.next()=>{update.context("paths closed")?;},
+                packet=conn.read_datagram()=>{
+                    let packet=packet?;
+                    if listen {write(&mut output,DATAGRAM,&packet).await?;}
+                    else {
+                        if downlink.is_none(){downlink=Some(audio::Downlink::new()?);}
+                        if let Some(data)=downlink.as_mut().and_then(|codec|codec.pcm(&packet)){
+                            write(&mut output,PCM,&data).await?;
+                        }
+                    }
+                },
                 bytes=queue.recv()=>{write(&mut output,DATA,&bytes.context("closed")?).await?;}
             }
         }
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=receive=>r,r=upload=>r,r=deliver=>r,_=conn.closed()=>Ok(())}
+    tokio::select! {r=receive=>r,r=upload=>r,r=deliver=>r,_=conn.closed()=>Ok(()),r=video=>r}
 }
 
 // Mobile supplies an owned AF_UNIX socket. No TCP listener, file paths or

@@ -8,13 +8,10 @@ import (
 	"io"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // ControlEvent mirrors pa-voice/packages/transport-ws/src/protocol.ts control events.
@@ -67,28 +64,27 @@ func EncodeUplinkFrame(pcm []byte) []byte {
 	return out
 }
 
-// Session represents one active low-bandwidth WebRTC Opus (+ reserved VideoTrack) call bridged to pa-voice.
+// Session bridges a paired Hub voice stream to pa-voice.
 type Session struct {
 	SessionID   string
 	DeviceID    string
 	ResumeToken string
 	VoiceTicket string
-	AudioTrack  *webrtc.TrackLocalStaticSample // Opus 48kHz (24-32 kbps)
-	VideoTrack  *webrtc.TrackLocalStaticSample // Reserved H.264 track for future live video calls
+	sendOpus    func([]byte) error
+	uplink      chan []byte
 
-	mu         sync.Mutex
-	upstream   *websocket.Conn
-	outbox     chan upstreamMsg // every write to pa-voice goes through one writer goroutine
-	ctrlDC     *webrtc.DataChannel
-	downPCMIn  io.WriteCloser
-	upOggIn    io.WriteCloser
-	upOgg      *OggOpusWriter
-	ctx        context.Context
-	cancel     context.CancelFunc
-	closed     bool
-	hangup     sync.Once
-	uplinkPkts int64
-	playback   *playbackQueue
+	mu          sync.Mutex
+	upstream    *websocket.Conn
+	outbox      chan upstreamMsg // every write to pa-voice goes through one writer goroutine
+	downPCMIn   io.WriteCloser
+	upOggIn     io.WriteCloser
+	codecFailed bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	closed      bool
+	hangup      sync.Once
+	uplinkPkts  int64
+	playback    *playbackQueue
 
 	// Only the upstream reader updates these, in wire order.
 	live, reported, ended bool
@@ -143,25 +139,21 @@ func runUpstreamWriter(ctx context.Context, conn *websocket.Conn, box <-chan ups
 	}
 }
 
-// UplinkPackets returns the number of inbound Opus RTP packets received from the remote peer.
+// UplinkPackets returns the number of inbound Opus packets received from the remote peer.
 func (s *Session) UplinkPackets() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.uplinkPkts
 }
 
-// WriteOpusFrame writes one encoded Opus audio frame (20ms default) to the WebRTC AudioTrack.
-func (s *Session) WriteOpusFrame(opusPacket []byte, dur time.Duration) error {
-	if dur <= 0 {
-		dur = 20 * time.Millisecond
-	}
-	return s.AudioTrack.WriteSample(media.Sample{Data: opusPacket, Duration: dur})
+// WriteOpusFrame emits one 20 ms packet. A disconnected path drops old audio.
+func (s *Session) WriteOpusFrame(packet []byte, _ time.Duration) error {
+	return s.sendOpus(packet)
 }
 
 // Bridge manages active voice/video call sessions and bridges them to pa-voice loopback transport.
 type Bridge struct {
 	voiceWSURL string
-	voiceToken string
 	ffmpegBin  string
 	dialer     *websocket.Dialer
 
@@ -178,57 +170,18 @@ func NewBridge(voiceWSURL string) *Bridge {
 	}
 }
 
-func (b *Bridge) SetVoiceToken(token string) {
-	b.mu.Lock()
-	b.voiceToken = token
-	b.mu.Unlock()
-}
-
-// AttachTracks creates the Opus AudioTrack + reserved VideoTrack and wires pc.OnTrack for inbound Opus RTP!
-func (b *Bridge) AttachTracks(ctx context.Context, pc *webrtc.PeerConnection, sessionID, deviceID, resumeToken, voiceTicket string) (*Session, error) {
-	audioTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
-		"pa-voice-audio",
-		"pa-voice",
-	)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := pc.AddTrack(audioTrack); err != nil {
-		return nil, err
-	}
-
-	videoTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000},
-		"pa-voice-video",
-		"pa-voice",
-	)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := pc.AddTrack(videoTrack); err != nil {
-		return nil, err
-	}
-
+// Open ties the call to the logical session, independent of the active route.
+func (b *Bridge) Open(ctx context.Context, sessionID, deviceID, resumeToken, voiceTicket string, send func([]byte) error) (*Session, error) {
 	sessCtx, cancel := context.WithCancel(ctx)
 	sess := &Session{
 		SessionID:   sessionID,
 		DeviceID:    deviceID,
 		ResumeToken: resumeToken,
 		VoiceTicket: voiceTicket,
-		AudioTrack:  audioTrack,
-		VideoTrack:  videoTrack,
-		ctx:         sessCtx,
-		cancel:      cancel,
+		sendOpus:    send, uplink: make(chan []byte, 12),
+		ctx:    sessCtx,
+		cancel: cancel,
 	}
-
-	// Handle inbound microphone Opus RTP track from mobile/web browser -> decode to PCM -> pa-voice [0x01, ...pcm].
-	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		if !strings.EqualFold(remote.Codec().MimeType, webrtc.MimeTypeOpus) {
-			return
-		}
-		b.pumpUplinkOpus(sessCtx, sess, remote)
-	})
 
 	b.mu.Lock()
 	if b.sessions[sessionID] != nil {
@@ -241,44 +194,36 @@ func (b *Bridge) AttachTracks(ctx context.Context, pc *webrtc.PeerConnection, se
 	return sess, nil
 }
 
-// SetControlChannel waits for the ordered DataChannel before starting the one
-// upstream reader. Only that reader sends terminal messages, including on EOF.
-func (b *Bridge) SetControlChannel(sess *Session, dc *webrtc.DataChannel, onEnded func()) {
-	sess.mu.Lock()
-	if sess.closed || sess.ctrlDC != nil {
-		sess.mu.Unlock()
-		_ = dc.Close()
-		return
+func (s *Session) ReceiveOpus(packet []byte) {
+	select {
+	case s.uplink <- packet:
+	default:
 	}
-	sess.ctrlDC = dc
-	sess.mu.Unlock()
-
-	dc.OnClose(onEnded)
-	dc.OnOpen(func() {
-		err := b.runUpstream(sess, dc)
-		if sess.ctx.Err() != nil {
-			return
-		}
-		if err != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
-			if !sess.reported {
-				text := "语音服务未能接通，请稍后再试"
-				if sess.live {
-					text = "语音服务连接中断，请重新拨打"
-				}
-				notice, _ := json.Marshal(map[string]string{"type": "notice", "level": "error", "text": text})
-				_ = dc.SendText(string(notice))
-			}
-			if dc.SendText(`{"type":"state","connection":"ended","floor":"quiet"}`) != nil {
-				onEnded()
-			}
-		}
-		b.Close(sess)
-		// Let the ordered terminal messages drain before closing the peer.
-		_ = dc.Close()
-	})
 }
 
-func (b *Bridge) runUpstream(sess *Session, ctrlDC *webrtc.DataChannel) error {
+func (b *Bridge) Run(sess *Session, send func(string) error) {
+	defer b.Close(sess)
+	err := b.runUpstream(sess, send)
+	if sess.ctx.Err() != nil || err == nil {
+		return
+	}
+	if !sess.reported {
+		text := "语音服务未能接通，请稍后再试"
+		if sess.live {
+			text = "语音服务连接中断，请重新拨打"
+		}
+		sess.mu.Lock()
+		if sess.codecFailed {
+			text = "主机音频编解码器不可用，请检查 FFmpeg 和 Opus 支持"
+		}
+		sess.mu.Unlock()
+		msg, _ := json.Marshal(map[string]string{"type": "notice", "level": "error", "text": text})
+		_ = send(string(msg))
+	}
+	_ = send(`{"type":"state","connection":"ended","floor":"quiet"}`)
+}
+
+func (b *Bridge) runUpstream(sess *Session, send func(string) error) error {
 	if b.voiceWSURL == "" {
 		return errors.New("pa-voice upstream URL not configured")
 	}
@@ -287,23 +232,14 @@ func (b *Bridge) runUpstream(sess *Session, ctrlDC *webrtc.DataChannel) error {
 		return err
 	}
 
-	b.mu.RLock()
-	tok := b.voiceToken
-	b.mu.RUnlock()
-	if sess.VoiceTicket != "" {
-		tok = sess.VoiceTicket
-	}
-
 	hello := map[string]any{
 		"type":       "hello",
 		"v":          1,
-		"client":     "pa-remote-webrtc",
+		"client":     "pa-remote-iroh",
 		"inputRate":  16000,
 		"outputRate": 48000,
 	}
-	if tok != "" {
-		hello["token"] = tok
-	}
+	hello["token"] = sess.VoiceTicket
 	sess.mu.Lock()
 	if sess.ResumeToken != "" {
 		hello["resumeToken"] = sess.ResumeToken
@@ -326,6 +262,10 @@ func (b *Bridge) runUpstream(sess *Session, ctrlDC *webrtc.DataChannel) error {
 	box := sess.outbox
 	sess.mu.Unlock()
 	go runUpstreamWriter(sess.ctx, conn, box)
+	if err := b.startUplink(sess); err != nil {
+		sess.codecFailure()
+		return err
+	}
 
 	for {
 		msgType, payload, err := conn.ReadMessage()
@@ -334,13 +274,23 @@ func (b *Bridge) runUpstream(sess *Session, ctrlDC *webrtc.DataChannel) error {
 		}
 		switch msgType {
 		case websocket.TextMessage:
+			waiting := sess.playback == nil
 			if !b.handleVoiceText(sess, payload) {
 				if sess.playback == nil {
 					return errors.New("invalid voice output rate")
 				}
 				continue
 			}
-			if err := ctrlDC.SendText(string(payload)); err != nil {
+			if waiting && sess.playback != nil {
+				if err := b.startDownlinkEncoder(sess); err != nil {
+					sess.codecFailure()
+					return err
+				}
+			}
+			if sess.live && sess.playback == nil {
+				return errors.New("voice live before handshake")
+			}
+			if err := send(string(payload)); err != nil {
 				return err
 			}
 			if sess.ended {
@@ -394,7 +344,6 @@ func (b *Bridge) handleVoiceText(s *Session, raw []byte) bool {
 			return false
 		}
 		s.playback.Reset(m.Epoch)
-		b.startDownlinkEncoder(s)
 		return true
 	}
 	switch m.Type {
@@ -432,33 +381,62 @@ func downlinkEncoderArgs(rate int) []string {
 	}
 }
 
-func (b *Bridge) startDownlinkEncoder(sess *Session) {
-	if _, err := exec.LookPath(b.ffmpegBin); err != nil {
-		return
+// A codec exit wakes the upstream reader so it emits the single terminal
+// notice and state.ended, just as it does on an unexpected WS close.
+func (s *Session) codecFailure() {
+	s.mu.Lock()
+	up := s.upstream
+	s.codecFailed = true
+	s.mu.Unlock()
+	if up != nil {
+		_ = up.Close()
 	}
-	cmd := exec.CommandContext(sess.ctx, b.ffmpegBin, downlinkEncoderArgs(sess.playback.rate)...)
-	stdin, err1 := cmd.StdinPipe()
-	stdout, err2 := cmd.StdoutPipe()
-	if err1 != nil || err2 != nil || cmd.Start() != nil {
-		return
+}
+
+func (b *Bridge) codec(s *Session, args []string, read func(io.Reader)) (io.WriteCloser, error) {
+	cmd := exec.CommandContext(s.ctx, b.ffmpegBin, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() {
+		read(stdout)
+		if s.ctx.Err() == nil {
+			s.codecFailure()
+		}
+		_ = cmd.Wait()
+	}()
+	return stdin, nil
+}
+
+func (b *Bridge) startDownlinkEncoder(sess *Session) error {
+	stdin, err := b.codec(sess, downlinkEncoderArgs(sess.playback.rate), func(out io.Reader) {
+		_ = ReadOggOpusPackets(out, func(packet []byte) error {
+			return sess.WriteOpusFrame(packet, 20*time.Millisecond)
+		})
+	})
+	if err != nil {
+		return err
 	}
 	sess.mu.Lock()
 	sess.downPCMIn = stdin
 	sess.mu.Unlock()
-
-	go func() {
-		defer func() { _ = cmd.Wait() }()
-		_ = ReadOggOpusPackets(stdout, func(opusPacket []byte) error {
-			return sess.WriteOpusFrame(opusPacket, 20*time.Millisecond)
-		})
-	}()
 	go runDownlinkPacer(sess.ctx, sess, stdin)
+	return nil
 }
 
 // runDownlinkPacer feeds the encoder one 20 ms frame at a time on the wall
 // clock: queued speech when there is some, silence otherwise. Sending TTS as
 // fast as it arrives overflowed the phone's jitter buffer, which then dropped
-// or sped up audio. Continuous frames also keep RTP timestamps in step with
+// or sped up audio. Continuous frames also keep datagrams in step with
 // real time across pauses.
 func runDownlinkPacer(ctx context.Context, sess *Session, w io.Writer) {
 	const frame = 20 * time.Millisecond
@@ -478,6 +456,9 @@ func runDownlinkPacer(ctx context.Context, sess *Session, w io.Writer) {
 			binary.LittleEndian.PutUint16(buf[i*2:], uint16(v))
 		}
 		if _, err := w.Write(buf); err != nil {
+			if ctx.Err() == nil {
+				sess.codecFailure()
+			}
 			return
 		}
 		next = next.Add(frame)
@@ -499,51 +480,51 @@ var uplinkDecoderArgs = []string{
 	"-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1",
 }
 
-func (b *Bridge) pumpUplinkOpus(ctx context.Context, sess *Session, remote *webrtc.TrackRemote) {
-	var oggWriter *OggOpusWriter
-	if _, err := exec.LookPath(b.ffmpegBin); err == nil {
-		cmd := exec.CommandContext(ctx, b.ffmpegBin, uplinkDecoderArgs...)
-		stdin, err1 := cmd.StdinPipe()
-		stdout, err2 := cmd.StdoutPipe()
-		if err1 == nil && err2 == nil && cmd.Start() == nil {
-			if ow, err := NewOggOpusWriter(stdin, 0x50415631, 1, 48000); err == nil {
-				oggWriter = ow
-				sess.mu.Lock()
-				sess.upOggIn = stdin
-				sess.upOgg = ow
-				sess.mu.Unlock()
-				go func() {
-					defer func() { _ = cmd.Wait() }()
-					chunk := make([]byte, 640) // 20ms @ 16kHz mono s16le
-					for {
-						n, err := io.ReadFull(stdout, chunk)
-						if n > 0 && n%2 == 0 {
-							sess.sendUpstream(websocket.BinaryMessage, EncodeUplinkFrame(chunk[:n]))
-						}
-						if err != nil {
-							return
-						}
-					}
-				}()
+func (b *Bridge) startUplink(sess *Session) error {
+	stdin, err := b.codec(sess, uplinkDecoderArgs, func(out io.Reader) {
+		chunk := make([]byte, 640)
+		for {
+			n, err := io.ReadFull(out, chunk)
+			if n > 0 && n%2 == 0 {
+				sess.sendUpstream(websocket.BinaryMessage, EncodeUplinkFrame(chunk[:n]))
+			}
+			if err != nil {
+				return
 			}
 		}
+	})
+	if err != nil {
+		return err
 	}
-
-	for {
-		pkt, _, err := remote.ReadRTP()
-		if err != nil {
-			return
-		}
-		sess.mu.Lock()
-		sess.uplinkPkts++
-		sess.mu.Unlock()
-		if oggWriter != nil && len(pkt.Payload) > 0 {
-			_ = oggWriter.WritePacket(pkt.Payload, 960)
-		}
+	sess.mu.Lock()
+	sess.upOggIn = stdin
+	sess.mu.Unlock()
+	ogg, err := NewOggOpusWriter(stdin, 0x50415631, 1, 48000)
+	if err != nil {
+		return err
 	}
+	go func() {
+		for {
+			select {
+			case <-sess.ctx.Done():
+				return
+			case pkt := <-sess.uplink:
+				if err := ogg.WritePacket(pkt, 960); err != nil {
+					if sess.ctx.Err() == nil {
+						sess.codecFailure()
+					}
+					return
+				}
+				sess.mu.Lock()
+				sess.uplinkPkts++
+				sess.mu.Unlock()
+			}
+		}
+	}()
+	return nil
 }
 
-// Hangup is sent over both the control channel and rtc.close. Flush it once
+// Hangup is sent over both the control channel and media.close. Flush it once
 // before tearing down the socket so pa-voice needn't wait out its detach grace.
 func (sess *Session) Hangup() {
 	sess.hangup.Do(func() {
@@ -571,7 +552,7 @@ func (sess *Session) Hangup() {
 	})
 }
 
-// HandleControl forwards a JSON control event from mobile/web DataChannel to pa-voice upstream.
+// HandleControl forwards a JSON control event from mobile/web Hub control stream to pa-voice upstream.
 func (sess *Session) HandleControl(raw []byte) error {
 	var evt ControlEvent
 	if err := json.Unmarshal(raw, &evt); err != nil {

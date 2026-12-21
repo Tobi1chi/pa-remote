@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/webrtc/v4"
 )
 
 // Envelope is the zero-knowledge relay frame exchanged with Cloudflare Workers DO / pa-remote-relay.
@@ -36,7 +35,6 @@ type Client struct {
 	accessToken  string
 	onBlob       BlobHandler
 	onClosed     PeerClosedHandler
-	httpClient   *http.Client
 
 	mu        sync.Mutex
 	conn      *websocket.Conn
@@ -50,7 +48,6 @@ func NewClient(relayBaseURL, roomID, accessToken string, onBlob BlobHandler, onC
 		accessToken:  accessToken,
 		onBlob:       onBlob,
 		onClosed:     onClosed,
-		httpClient:   &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -205,43 +202,4 @@ func (c *Client) sendRaw(env Envelope) error {
 	}
 	_ = c.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	return c.conn.WriteJSON(env)
-}
-
-// FetchICEServers requests short-lived TURN credentials from the relay bootstrap endpoint.
-// Falls back to standard public STUN when relayBaseURL is unset or unreachable.
-func (c *Client) FetchICEServers(ctx context.Context) []webrtc.ICEServer {
-	fallback := []webrtc.ICEServer{
-		{URLs: []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
-	}
-	if c.relayBaseURL == "" {
-		return fallback
-	}
-	httpBase := c.relayBaseURL
-	if strings.HasPrefix(httpBase, "wss://") {
-		httpBase = "https://" + strings.TrimPrefix(httpBase, "wss://")
-	} else if strings.HasPrefix(httpBase, "ws://") {
-		httpBase = "http://" + strings.TrimPrefix(httpBase, "ws://")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, httpBase+"/turn-credentials", nil)
-	if err != nil {
-		return fallback
-	}
-	if c.accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.accessToken)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fallback
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fallback
-	}
-	var body struct {
-		IceServers []webrtc.ICEServer `json:"iceServers"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || len(body.IceServers) == 0 {
-		return fallback
-	}
-	return body.IceServers
 }

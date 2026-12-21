@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/webrtc/v4"
 	"golang.org/x/crypto/curve25519"
 
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/browser"
@@ -79,7 +78,7 @@ func startFakeDSH(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestNoiseIKLanPairingWSAndRTC(t *testing.T) {
+func TestNoiseIKLanPairingWSAndHub(t *testing.T) {
 	dsh := startFakeDSH(t)
 	tmp := t.TempDir()
 	ipcPath := filepath.Join("/tmp", "pa-rem-"+itoa(int(time.Now().UnixNano()%1_000_000))+".sock")
@@ -191,30 +190,10 @@ func TestNoiseIKLanPairingWSAndRTC(t *testing.T) {
 		t.Fatalf("expected ws echo, got %+v", echoed)
 	}
 
-	// 3. SDP-over-Noise WebRTC Answer (Zero-Trust Lock #3)!
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pc.Close()
-	if _, err := pc.CreateDataChannel("browser-input", nil); err != nil {
-		t.Fatal(err)
-	}
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sendEnv(control.Envelope{Type: "rtc.offer", SessionID: "rtc-1", Kind: "browser", TaskID: "t1", WindowID: "w1", SDP: offer.SDP})
-	gotAnswer := false
-	for i := 0; i < 10; i++ {
-		e := recvEnv()
-		if e.Type == "rtc.answer" && e.SessionID == "rtc-1" && strings.Contains(e.SDP, "a=fingerprint:") {
-			gotAnswer = true
-			break
-		}
-	}
-	if !gotAnswer {
-		t.Fatal("did not receive WebRTC SDP answer over Noise")
+	// 3. Probe over the paired control stream.
+	sendEnv(control.Envelope{Type: "media.probe", ID: "probe"})
+	if reply := recvEnv(); reply.Type != "media.pong" || reply.ID != "probe" {
+		t.Fatalf("probe: %+v", reply)
 	}
 
 	// 4. IPC device.revoke kicks the device and revokes browser lease!
@@ -423,7 +402,7 @@ func TestBrowserRFBReadOnlyFilter(t *testing.T) {
 	}
 }
 
-func TestNoiseRTCIceServersCloseRevokesLeaseAndClientKeyPinning(t *testing.T) {
+func TestNoiseControlAloneCannotGrantLeaseAndClientKeyPinning(t *testing.T) {
 	tmp := t.TempDir()
 	sessionIDs := make(chan string, 1)
 	dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +435,7 @@ func TestNoiseRTCIceServersCloseRevokesLeaseAndClientKeyPinning(t *testing.T) {
 		LanListenAddr: "127.0.0.1:0",
 		PlainLAN:      true,
 		IPCSocketPath: ipcPath,
-		IPCToken:      "test-browser-ipc",
+		IPCToken:      "test-browser-ipc", BrowserTestPattern: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -546,58 +525,18 @@ func TestNoiseRTCIceServersCloseRevokesLeaseAndClientKeyPinning(t *testing.T) {
 	badPriv, badPub := genX25519(t)
 	badConn, badSess := dial("dev-pin-1", badPriv, badPub)
 	defer badConn.Close()
-	sendEnc(badConn, badSess, control.Envelope{Type: "rtc.ice_servers", ID: "ice-bad"})
+	sendEnc(badConn, badSess, control.Envelope{Type: "media.probe", ID: "bad"})
 	if _, err := readEnc(badConn, badSess); err == nil {
 		t.Fatal("expected imposter static key to be closed/rejected by sidecar")
 	}
 
-	// 3. Legitimate client fetches ICE servers over Noise IK + opens browser RTC + closes RTC to revoke lease.
+	// 3. Bind the screen to the paired session, then grant a write lease.
 	conn2, sess2 := dial("dev-pin-1", realPriv, realPub)
 	defer conn2.Close()
-	sendEnc(conn2, sess2, control.Envelope{Type: "rtc.ice_servers", ID: "ice-ok"})
-	iceRes, err := readEnc(conn2, sess2)
-	if err != nil || iceRes.Type != "rtc.ice_servers" || iceRes.ID != "ice-ok" || iceRes.ICEServers == nil {
-		t.Fatalf("expected rtc.ice_servers reply, got %+v err=%v", iceRes, err)
+	sendEnc(conn2, sess2, control.Envelope{Type: "media.open", Kind: "browser", SessionID: "br-noise-1", TaskID: "task-pin", WindowID: "win-pin"})
+	if opened, err := readEnc(conn2, sess2); err != nil || opened.Type != "media.opened" || opened.SessionID != "br-noise-1" {
+		t.Fatalf("open: %+v %v", opened, err)
 	}
-
-	// Open a browser WebRTC PC over Noise IK, grant a write lease, then send rtc.close -> lease MUST be revoked!
-	clientPC, err := webrtc.NewPeerConnection(webrtc.Configuration{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clientPC.Close()
-	_, _ = clientPC.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
-		Direction: webrtc.RTPTransceiverDirectionRecvonly,
-	})
-	offer, err := clientPC.CreateOffer(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = clientPC.SetLocalDescription(offer)
-
-	sendEnc(conn2, sess2, control.Envelope{
-		Type:      "rtc.offer",
-		SessionID: "br-noise-1",
-		Kind:      "browser",
-		TaskID:    "task-pin",
-		WindowID:  "win-pin",
-		SDP:       offer.SDP,
-	})
-	var gotAnswer control.Envelope
-	for i := 0; i < 8; i++ {
-		env, err := readEnc(conn2, sess2)
-		if err != nil {
-			t.Fatalf("waiting for rtc.answer: %v", err)
-		}
-		if env.Type == "rtc.answer" {
-			gotAnswer = env
-			break
-		}
-	}
-	if gotAnswer.SDP == "" || gotAnswer.ICEServers == nil {
-		t.Fatalf("expected rtc.answer with SDP and ICEServers, got %+v", gotAnswer)
-	}
-
 	sendEnc(conn2, sess2, control.Envelope{
 		Type: "http.req", ID: "takeover-session", Method: "POST", Path: "/pa-ui/browser/control",
 		Headers: map[string]string{"X-PA-Remote-Session": "client-supplied"},
@@ -644,25 +583,13 @@ func TestNoiseRTCIceServersCloseRevokesLeaseAndClientKeyPinning(t *testing.T) {
 		}
 		return response.Result.Granted
 	}
-	if grant("client-supplied", "win-pin") || grant(sessionID, "wrong-window") || !grant(sessionID, "win-pin") {
-		t.Fatal("grant must match the live Noise session and its browser window")
+	if grant("client-supplied", "win-pin") || grant(sessionID, "wrong-window") || grant(sessionID, "win-pin") {
+		t.Fatal("Noise alone must not grant write access without a live Iroh video path")
 	}
-	if _, ok := srv.BrowserManager().CanWrite("dev-pin-1", "task-pin", "win-pin"); !ok {
-		t.Fatal("expected active lease before rtc.close")
+	sendEnc(conn2, sess2, control.Envelope{Type: "media.close", SessionID: "br-noise-1"})
+	if closed, err := readEnc(conn2, sess2); err != nil || closed.Type != "media.close" || grant(sessionID, "win-pin") {
+		t.Fatal("a closed browser cannot accept a late lease")
 	}
-
-	sendEnc(conn2, sess2, control.Envelope{Type: "rtc.close", SessionID: "br-noise-1"})
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, ok := srv.BrowserManager().CanWrite("dev-pin-1", "task-pin", "win-pin"); !ok {
-			if grant(sessionID, "win-pin") {
-				t.Fatal("late grant restored a lease after rtc.close")
-			}
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatal("expected closeNoiseRTC to immediately revoke browser write lease")
 }
 
 func itoa(n int) string {

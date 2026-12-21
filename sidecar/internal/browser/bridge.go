@@ -1,19 +1,14 @@
 package browser
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os/exec"
 	"sync"
 	"time"
-
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 var (
@@ -30,7 +25,7 @@ type Lease struct {
 	GrantedAt  time.Time `json:"grantedAt"`
 }
 
-// InputEvent is a mobile/web browser interaction sent over an authorized DataChannel.
+// InputEvent is a mobile/web browser interaction sent over an authorized Hub stream.
 type InputEvent struct {
 	Kind   string  `json:"kind"` // "tap" | "move" | "key" | "text" | "otp" | "scroll"
 	X      float64 `json:"x,omitempty"`
@@ -92,7 +87,7 @@ func (m *Manager) RevokeLease(leaseToken, taskID, reason string) bool {
 	m.mu.Lock()
 	var revoked []Lease
 	for k, l := range m.leases {
-		if (leaseToken != "" && l.LeaseToken == leaseToken) || (taskID != "" && l.TaskID == taskID) {
+		if (leaseToken != "" && l.LeaseToken == leaseToken) || (leaseToken == "" && taskID != "" && l.TaskID == taskID) {
 			revoked = append(revoked, l)
 			delete(m.leases, k)
 		}
@@ -107,7 +102,7 @@ func (m *Manager) RevokeLease(leaseToken, taskID, reason string) bool {
 	return len(revoked) > 0
 }
 
-// RevokeByDevice revokes all write leases held by deviceID (called on ICE/control disconnect or device revoke).
+// RevokeByDevice revokes all write leases held by deviceID (called on Hub disconnect or device revoke).
 func (m *Manager) RevokeByDevice(deviceID, reason string) int {
 	if deviceID == "" {
 		return 0
@@ -187,51 +182,7 @@ func FilterRFBClientMessage(msg []byte, writable bool) bool {
 	}
 }
 
-// AttachRFBTunnel bridges a WebRTC DataChannel to local TigerVNC (rfbAddr) with live GT-04 read-only filtering.
-func (m *Manager) AttachRFBTunnel(ctx context.Context, dc *webrtc.DataChannel, rfbAddr, deviceID, taskID, windowID string) {
-	if rfbAddr == "" {
-		rfbAddr = "127.0.0.1:5997"
-	}
-	dc.OnOpen(func() {
-		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", rfbAddr)
-		if err != nil {
-			_ = dc.Close()
-			return
-		}
-		go func() {
-			<-ctx.Done()
-			_ = conn.Close()
-		}()
-		dc.OnClose(func() { _ = conn.Close() })
-		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			_, writable := m.CanWrite(deviceID, taskID, windowID)
-			if !FilterRFBClientMessage(msg.Data, writable) {
-				return
-			}
-			_, _ = conn.Write(msg.Data)
-		})
-		go func() {
-			defer func() {
-				_ = conn.Close()
-				_ = dc.Close()
-			}()
-			buf := make([]byte, 32*1024)
-			for {
-				n, err := conn.Read(buf)
-				if n > 0 {
-					if serr := dc.Send(buf[:n]); serr != nil {
-						return
-					}
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
-	})
-}
-
-// StreamConfig configures external zero-CGO ffmpeg Xvfb -> H.264 WebRTC VideoTrack capture.
+// StreamConfig controls the X11 encoder feeding the MoQ video track.
 type StreamConfig struct {
 	FFmpegBin   string
 	Display     string // e.g. ":97"
@@ -242,24 +193,8 @@ type StreamConfig struct {
 	TestPattern bool   // optional lavfi testsrc fallback for headless/non-X11 verification
 }
 
-// AttachVideoTrack creates and adds an H.264 WebRTC VideoTrack for pa-browser live streaming.
-func AttachVideoTrack(pc *webrtc.PeerConnection) (*webrtc.TrackLocalStaticSample, error) {
-	track, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000},
-		"pa-browser-video",
-		"pa-browser",
-	)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := pc.AddTrack(track); err != nil {
-		return nil, err
-	}
-	return track, nil
-}
-
-// StartH264Stream launches a supervised external ffmpeg process (zero CGO) and feeds Annex-B NAL units into videoTrack.
-func StartH264Stream(ctx context.Context, cfg StreamConfig, videoTrack *webrtc.TrackLocalStaticSample) error {
+// StreamH264 emits whole Annex-B access units. Each IDR starts a new MoQ group.
+func StreamH264(ctx context.Context, cfg StreamConfig, send func([]byte, bool) error) error {
 	if cfg.FFmpegBin == "" {
 		cfg.FFmpegBin = "ffmpeg"
 	}
@@ -302,12 +237,14 @@ func StartH264Stream(ctx context.Context, cfg StreamConfig, videoTrack *webrtc.T
 		"-tune", "zerolatency",
 		"-profile:v", "baseline",
 		"-pix_fmt", "yuv420p",
-		"-b:v", cfg.Bitrate,
+		"-b:v", cfg.Bitrate, "-bf", "0", "-x264-params", "aud=1:repeat-headers=1:scenecut=0",
 		"-g", fmt.Sprintf("%d", cfg.FPS*2),
 		"-f", "h264",
 		"pipe:1",
 	)
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.FFmpegBin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -317,47 +254,31 @@ func StartH264Stream(ctx context.Context, cfg StreamConfig, videoTrack *webrtc.T
 		return err
 	}
 
-	frameDur := time.Second / time.Duration(cfg.FPS)
-	go func() {
-		defer func() { _ = cmd.Wait() }()
-		_ = pumpAnnexB(ctx, stdout, frameDur, videoTrack)
-	}()
-	return nil
+	defer func() { cancel(); _ = cmd.Wait() }()
+	return pumpAnnexB(stdout, send)
 }
-
-// pumpAnnexB splits an H.264 Annex-B byte stream on 0x00000001 start codes and writes WebRTC samples.
-func pumpAnnexB(ctx context.Context, r io.Reader, frameDur time.Duration, track *webrtc.TrackLocalStaticSample) error {
-	br := bufio.NewReaderSize(r, 256*1024)
-	startCode := []byte{0x00, 0x00, 0x00, 0x01}
-	var buf bytes.Buffer
-	tmp := make([]byte, 32*1024)
-
+func pumpAnnexB(r io.Reader, send func([]byte, bool) error) error {
+	aud := []byte{0, 0, 0, 1, 9}
+	var buf []byte
+	tmp := make([]byte, 32768)
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		n, err := br.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
-			for {
-				data := buf.Bytes()
-				first := bytes.Index(data, startCode)
-				if first < 0 {
-					break
-				}
-				next := bytes.Index(data[first+4:], startCode)
-				if next < 0 {
-					break
-				}
-				nalEnd := first + 4 + next
-				nal := append([]byte(nil), data[first:nalEnd]...)
-				buf.Next(nalEnd)
-				if werr := track.WriteSample(media.Sample{Data: nal, Duration: frameDur}); werr != nil {
-					return werr
-				}
+		n, err := r.Read(tmp)
+		buf = append(buf, tmp[:n]...)
+		for len(buf) > 5 {
+			next := bytes.Index(buf[5:], aud)
+			if next < 0 {
+				break
 			}
+			next += 5
+			unit := buf[:next]
+			key := bytes.Contains(unit, []byte{0, 0, 1, 0x65})
+			if err := send(unit, key); err != nil {
+				return err
+			}
+			buf = buf[next:]
+		}
+		if len(buf) > 2<<20 {
+			return errors.New("video access unit too large")
 		}
 		if err != nil {
 			return err
