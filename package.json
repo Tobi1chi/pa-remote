@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (Rust Iroh, Opus datagrams, H.264 over MoQ, Go sidecar, TS Cordis shell).",
+  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (shared Rust core, Opus datagrams, H.264 over MoQ, TS Cordis shell).",
   "license": "MIT",
   "engines": {
     "node": ">=24.9.0",
@@ -23,9 +23,8 @@
     }
   },
   "scripts": {
-    "build:iroh": "node bin/build-iroh.mjs",
-    "build:sidecar": "npm run build:iroh && cd sidecar && CGO_ENABLED=0 go build -o ../bin/pa-remote-sidecar ./cmd/pa-remote-sidecar",
-    "test:sidecar": "cd sidecar && CGO_ENABLED=0 go test -v ./...",
+    "build:sidecar": "node bin/build-iroh.mjs",
+    "test:sidecar": "cd iroh && cargo test --locked --features host",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",
     "pair": "node bin/pa-remote-pair.ts"

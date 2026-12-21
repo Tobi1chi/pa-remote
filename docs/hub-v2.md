@@ -2,13 +2,17 @@
 
 ## Iroh 数据路径
 
-Go 和手机共享 [Rust 核心](../iroh/src/lib.rs)，依赖版本锁在 Cargo.lock，使用 [Iroh 1.7.0](https://docs.rs/iroh/1.7.0/iroh/)。跨网沿现有 Worker 建立加密控制连接后，手机提交本次 Iroh 端点 ID。主机返回临时 EndpointAddr。两端按交换的 ID 建立 QUIC 连接，关闭公共地址发布和查找。Iroh 使用默认官方开发 Relay。无需自建 VPS。Worker 没有运行 Iroh Relay 适配器。局域网从钉扎连接升级，同样使用 Iroh。
+主机和手机共享 [Rust 核心](../iroh/src/lib.rs)，依赖版本锁在 Cargo.lock，使用 [Iroh 1.7.0](https://docs.rs/iroh/1.7.0/iroh/)。跨网沿现有 Worker 建立加密控制连接后，手机提交本次 Iroh 端点 ID。主机返回临时 EndpointAddr。两端按交换的 ID 建立 QUIC 连接，关闭公共地址发布和查找。Iroh 使用默认官方开发 Relay。无需自建 VPS。Worker 没有运行 Iroh Relay 适配器。局域网从钉扎连接升级，同样使用 Iroh。
 
-在 pa-remote 目录执行 `npm run build:sidecar`，需要 Go 和 rustup。`iroh/rust-toolchain.toml` 固定 Rust 工具链。发布构建可设 `PA_IROH_RELEASE=1`。将 `bin/pa-remote-sidecar` 和 `bin/pa-iroh` 放在同一目录，架构与主机匹配。每个尝试升级的已配对会话启动一个临时 helper，用匿名管道交换地址、选中的路径类型、Noise 密文和编码后的媒体。helper 没有 HTTP 监听端口，不读取配对数据库或应用密钥。目标缺失时有启动警告，已认证的引导连接可继续处理业务。
+在 pa-remote 目录执行 `npm run build:sidecar`。`iroh/rust-toolchain.toml` 固定 Rust 工具链。发布构建可设 `PA_IROH_RELEASE=1`。主机只安装 `bin/pa-remote-sidecar`。它直接链接共享库，所有登录和路径驻留同一进程。手机通过 C ABI 或 JNI 向 Rust 移交一个私有 socketpair 端点，原生侧保管密钥、任务清单、业务收件箱及系统资源。
+
+- `session.rs` 和 `link.rs` 共同处理 Noise IK、16 KB 分帧、确认、重放、流控和路径代次。`client.rs` 负责移动端恢复路径、媒体订阅和本地消息。`host/` 负责主机 IPC、引导、设备撤销、代理和租约。
+- `files.rs` 从原生暂存文件读取指定块，生成 POST、PUT、GET 和 DELETE 请求，按服务端确认位置续传。下载响应核对范围后写入、同步磁盘，再回报偏移。接收端落盘事务与附件归属仍由 pa-imgateway/app 持有。
+- `audio.rs` 在两端处理 Opus。语音重连按新路径重置接收序号，暂停期间不推进播放回执。`video.rs` 提供独立的 MoQ 视频流。浏览器输入只允许授权的 CDP 目标，交还后取消未完成的查询。
 
 ## 上线与回退
 
-配套发布 pa-imgateway/app、pa-remote 的 TS 与同一源码编译的 Go sidecar，然后升级手机。保留 app.sqlite、配对目录、收件箱和未完成的 .part。先给主机进程设 `PA_REMOTE_HUB=设备ID`，多个 ID 用英文逗号隔开。重启后只允许名单内的设备升级。`0` 关闭，`1` 或未设置允许全部支持的设备。手机「设置 → 文件传输 → 统一通信 Hub」可以独立回退。切开关会重连，请在通话结束后操作。旧版仍用原配对发消息。正在排队的文件等待两端重新支持 v2，再从已确认位置继续。无需重置设备。
+配套发布 pa-imgateway/app、pa-remote 的 TS 与配套 Rust sidecar，然后升级手机。保留 app.sqlite、配对目录、收件箱和未完成的 .part。先给主机进程设 `PA_REMOTE_HUB=设备ID`，多个 ID 用英文逗号隔开。重启后只允许名单内的设备升级。`0` 关闭，`1` 或未设置允许全部支持的设备。手机「设置 → 文件传输 → 统一通信 Hub」可以独立回退。切开关会重连，请在通话结束后操作。旧版仍用原配对发消息。正在排队的文件等待两端重新支持 v2，再从已确认位置继续。无需重置设备。
 
 主机收件箱默认位于 app 状态目录的 `inbox/device.inbox`。设置 `PA_HUB_INBOX` 时以该目录为根，其下仍按目的地区分。文件名采用主机 UUID 和经过清理的展示名。普通收件不进入 PA 对话，不触发分析。聊天使用 `pa.chat`，复用原附件表、设备归属和保留策略。收件箱已提交文件由用户管理。上传进度和回执在 app.sqlite 的 `hub_transfer`。默认未完成记录闲置 24 小时后由维护任务清理，完成记录保留 30 天。不要单独清空索引再恢复上传。
 
@@ -22,13 +26,13 @@ Go 和手机共享 [Rust 核心](../iroh/src/lib.rs)，依赖版本锁在 Cargo.
 - 传输 ACK 仅用于会话重放。手机按原 clientId、seq 及业务 ACK 管理消息。切路时失效的扩展请求占位为 `hub.skip`，调用方按原请求 ID 查结果。文件恢复以落盘进度为准。
 - 上传以 Bearer 和已绑定设备请求 `POST /pa-app/files/hub/<requestId>`，头为 X-File-Name（百分号编码）、Content-Type、X-File-Size 和 X-File-Destination。响应 `{"id":"<引用>","state":"open","offset":0,"size":123,"block":262144}`。PUT 同一路径附 X-File-Offset 和至多 256 KiB 正文。每块落盘后确认，重复 POST 查询。只有 committed 可引用。DELETE 取消未完成项，已提交项返回完成凭证。下载 `GET /pa-app/files/<引用>`，按 Range 读取，校验 206 与 Content-Range。主机归属以已认证设备、配对代次、请求 ID 为准。聊天默认 50 MiB，收件箱单文件 1 GiB，每设备最多 32 个未完成项和 2 GiB 未传量。
 - `paRemote.status().hub` 提供设备、path、epoch、rx/tx、pendingBytes、bytes 和 media。`hub.status` 返回当前设备的媒体类型与选路。语音沿用 Hub 的 Iroh 路径，浏览器按独立 MoQ 连接上报。无路径时显示类型，不能由控制连接推断视频路径。用 `node modules/pa-remote/bin/pa-mobile-status.ts --data-dir run/data --hours 48` 查每台设备文件数与已确认字节。避免记录密钥、媒体、IP、文件名或通知原文。
-- 数据流一直停在 relay 时检查双方是否允许 v2、helper 是否安装，以及 UDP 和官方 Relay 是否可达。确认一次聊天对应一个 accepted，检查 iroh-direct.interactive 增量。文件等待时先查计费、中继、扩展后台授权。409 检查原件或另一个写入者，410 重新选择源文件，413 检查目的地限制，429 等待配额，507 清理接收端空间。4401 重新配对，4409 检查同设备旧连接，4426 核对版本。
+- 数据流一直停在 relay 时检查双方是否允许 v2、主机二进制版本，以及 UDP 和官方 Relay 是否可达。确认一次聊天对应一个 accepted，检查 iroh-direct.interactive 增量。文件等待时先查计费、中继、扩展后台授权。409 检查原件或另一个写入者，410 重新选择源文件，413 检查目的地限制，429 等待配额，507 清理接收端空间。4401 重新配对，4409 检查同设备旧连接，4426 核对版本。
 
 ## 媒体
 
 - `media.open` 按 `sessionId` 注册。语音要求一次性 `voiceTicket`，浏览器要求 `taskId` 和 `windowId`。`media.opened` 表示已受理。通话等待上游 `state.connection=live`，浏览器等待手机解码首帧。
 - `media.control`、`media.event`、`media.input` 和 `media.close` 走 Hub 有序流。输入附带租约令牌，重连时跳过未确认手势。失去传输后撤销浏览器控制，重新观看需重新接管。
-- 主连接的音频数据报格式为一字节 ID 长度、UTF-8 会话 ID、四字节大端序号和 20 ms 单声道 Opus。手机由共享 Rust 核心转为 48 kHz PCM16LE。主机通过 FFmpeg 与 pa-voice 的 PCM 接口衔接。丢包时手机最多补偿两帧。
+- 主连接的音频数据报格式为一字节 ID 长度、UTF-8 会话 ID、四字节大端序号和 20 ms 单声道 Opus。手机由共享 Rust 核心转为 48 kHz PCM16LE。主机在 Rust 内将上行解码到 16 kHz，按 pa-voice 协商的采样率编码下行。丢包时手机最多补偿两帧。
 - [iroh-live](https://github.com/n0-computer/iroh-live/tree/f17a5d50fafec228ebb314f502af4d5b0af850ee) 的 MoQ 适配器使用专用 ALPN，主机只接受同一临时端点身份。`pa/browser` 下的 `avc/annexb` 轨每个 IDR 开新组。每个画面带关键帧标记和长度前缀会话 ID，端侧按 ID 隔离。
 - 桌面 `POST /pa-remote/hub/probe` 或 pa-ui 的诊断按钮触发 `media.probe`，等待手机 `media.pong`。结果只测控制往返。确认媒体交付应同时查看实际音频、画面与字节增量。
 

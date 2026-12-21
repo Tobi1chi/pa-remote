@@ -311,6 +311,10 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
           }
           if (typeof pairedDevice === "string" && typeof session === "string") {
             if (deviceId !== pairedDevice) return json(res, 403, { granted: false });
+            const active = await options.mobileDashboard?.().browser?.status();
+            if (!active?.tasks?.some(task => task.taskId === taskId && task.windowId === windowId)) {
+              return json(res, 409, { granted: false });
+            }
             const result = await service.grantMobileBrowserLease({ deviceId, taskId, windowId, leaseToken }, session);
             return json(res, result.granted ? 200 : 409, result);
           }

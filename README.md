@@ -10,8 +10,8 @@ DSH-OpenPA 的远程接入与媒体插件。局域网通过钉扎的 TLS 引导�
 
 ## 目录结构（对齐 `.arch/graph.json` 星形骨架）
 
-- `sidecar/` — 纯 Go（`CGO_ENABLED=0`，`flynn/noise`）主边车（`edge_sidecar` / `control_proxy` / `browser_bridge` / `voice_bridge` / `relay` 客户端）
-- `iroh/` — 共享 Rust 传输核心，主机进程 `bin/pa-iroh` 与手机原生库由同一份源码构建
+- `iroh/src/` — 三端共享的 Rust 会话、选路、认证、文件传输、Opus 和 MoQ
+- `iroh/src/host/` — 主机入口、IPC、HTTP/WS 代理、通话上游与浏览器租约。一个进程管理所有连接，浏览器按需启动 FFmpeg
 - `src/` — TypeScript DSH Cordis 宿主插件（`dsh_plugin`）、Unix Socket (`0600`) IPC、统一 `app.sqlite` 配对/吊销、无外部依赖内联 SVG 二维码与桌面 HTTP 接口
 - `worker/` — Cloudflare Worker 引导与中继（`relay_bootstrap`，Durable Objects WebSocket Hibernation）
 - `bin/pa-remote-pair.ts` — 终端二维码配对与设备管理 CLI
@@ -19,13 +19,13 @@ DSH-OpenPA 的远程接入与媒体插件。局域网通过钉扎的 TLS 引导�
 ## 构建与测试
 
 ```sh
-# 1. 编译 Go 主边车和 Rust Iroh helper，需 Go、rustup 和系统 C 编译器
+# 1. 编译 Rust 主机程序，需 rustup 和系统 C 编译器
 npm run build:sidecar
 
-# 2. 跑 Go 端到端测试（Noise IK / 零知识中继 / Opus 与 H.264 / 浏览器租约与撤权）
+# 2. 运行 Rust 回归检查
 npm run test:sidecar
 
-# 3. 跑 Node 插件联调测试（拉起真实 Go sidecar + SVG 二维码 + 统一 app.sqlite + 设备吊销）
+# 3. 跑 Node 插件联调测试（拉起真实 Rust sidecar + SVG 二维码 + 统一 app.sqlite + 设备吊销）
 npm test
 ```
 
@@ -33,7 +33,7 @@ npm test
 
 手机和主机通过 `media.control / media.event` 交换通话状态。收到 `hello.ok` 后仍要等待 `state.connection=live`。如果 pa-voice 连接建立失败或通话中 WebSocket 异常断开，sidecar 优先保留已有的错误或忙线提示，缺少提示时补发简短的错误说明，随后发送 `state.connection=ended`。正常结束只转发一次结束状态。手机主动挂断时，sidecar 会在关闭上游前最多等待 250 毫秒写出挂断消息。
 
-手机检测到 Iroh 传输中断 后有 12 秒恢复窗口。期间保留原会话，恢复后继续使用同一条上游连接。恢复超时、明确关闭、控制隧道断开或设备授权撤销时会清理相应资源。浏览器的控制租约仍在断线时立即撤销。
+手机检测到 Iroh 传输中断后有 12 秒恢复窗口。期间保留原会话，恢复后继续使用同一条上游连接。恢复超时、明确关闭、控制隧道断开或设备授权撤销时会清理相应资源。浏览器的控制租约仍在断线时立即撤销。
 
 ## 电脑与手机扫码配对
 
@@ -66,7 +66,7 @@ curl -fsS https://relay.yourdomain.com/health
 
 ## 媒体依赖
 
-安装含 libopus、libx264 和 x11grab 的 FFmpeg。手机与主机必须同时支持 Iroh 媒体。主机设置中的「测 Iroh」向一台已连接的原生手机发请求，显示控制消息往返耗时。没有设备时会提示不可用。Worker 可以转送加密的 Hub 业务和恢复会话，音频、视频依赖 Iroh 可用。
+语音在 Rust 内直接编解码，浏览器需要含 libx264 和 x11grab 的 FFmpeg。手机与主机必须同时支持 Iroh 媒体。主机设置中的「测 Iroh」向一台已连接的原生手机发请求，显示控制消息往返耗时。没有设备时会提示不可用。Worker 可以转送加密的 Hub 业务和恢复会话，音频、视频依赖 Iroh 可用。
 
 ## 手机运行状态
 

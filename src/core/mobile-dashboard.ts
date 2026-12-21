@@ -30,6 +30,7 @@ interface Browser {
   waiting: boolean;
   paused: boolean;
   takenOver: boolean;
+  tasks?: { taskId: string; windowId: string }[];
   title?: string;
   step?: number;
 }

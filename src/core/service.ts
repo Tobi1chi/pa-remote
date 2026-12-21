@@ -182,13 +182,10 @@ export class PaRemoteService {
     mkdirSync(this.cfg.stateDir, { recursive: true, mode: 0o700 });
 
     if (!existsSync(this.cfg.sidecarBin)) {
-      this.sidecarError = `找不到 Go sidecar 二进制：${this.cfg.sidecarBin}（运行 npm run build:sidecar 编译）`;
+      this.sidecarError = `找不到 Rust sidecar 二进制：${this.cfg.sidecarBin}（运行 npm run build:sidecar 编译）`;
       this.logger?.warn(this.sidecarError);
       return;
     }
-
-    const helper = join(dirname(this.cfg.sidecarBin), process.platform === "win32" ? "pa-iroh.exe" : "pa-iroh");
-    if (!existsSync(helper)) this.logger?.warn("缺少同目录的 pa-iroh，跨网数据将沿用引导连接。请重建 build:sidecar。");
 
     this.ipcToken = randomBytes(24).toString("base64url");
     this.ipcSocketPath = this.chooseSocketPath();
@@ -368,7 +365,7 @@ export class PaRemoteService {
     return this.store.authenticates(deviceId, token);
   }
 
-  /** Unified revocation (GT-02 + GT-04): revokes SQLite token, gateway binding, pa-imgateway-app WS, AND Go sidecar Noise/media/browser leases. */
+  /** Unified revocation (GT-02 + GT-04): revokes SQLite token, gateway binding, pa-imgateway-app WS, AND Rust sidecar Noise/media/browser leases. */
   async revokeDevice(deviceId: string): Promise<{ removed: boolean; kicked: number }> {
     let removed = false;
     if (this.revokeAppAdapter) {
@@ -403,7 +400,7 @@ export class PaRemoteService {
     };
   }
 
-  /** Persists config.json (0600) and hot-restarts the Go sidecar if network settings changed. */
+  /** Persists config.json (0600) and hot-restarts the Rust sidecar if network settings changed. */
   async updateConfig(patch: RemoteConfigUpdate): Promise<{ config: RemoteConfigSnapshot; restarted: boolean; status: PaRemoteStatus }> {
     const saved = saveFileConfig(this.cfg.stateDir, patch);
     const prevLan = this.cfg.lanListen;

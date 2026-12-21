@@ -8,7 +8,7 @@ export interface IpcResponse<T = unknown> {
   error?: string;
 }
 
-/** Calls the Go sidecar over its 0600 Unix Domain Socket with the startup token. */
+/** Calls the Rust sidecar over its 0600 Unix Domain Socket with the startup token. */
 export class SidecarIpcClient {
   private readonly socketPath: string;
   private readonly token: string;

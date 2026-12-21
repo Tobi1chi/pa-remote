@@ -36,7 +36,7 @@ test("qrSvg generates valid self-contained SVG QR code for pa-remote://pair URI"
   assert.ok(svg.includes('<path fill="#15161E" d="M'));
 });
 
-test("PaRemoteService launches real Go sidecar, serves desktop pairing QR + lease + revoke", async () => {
+test("PaRemoteService launches real Rust sidecar, serves desktop pairing QR + lease + revoke", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pa-remote-test-"));
   const service = new PaRemoteService({
     config: resolveConfig({
@@ -80,7 +80,7 @@ test("PaRemoteService launches real Go sidecar, serves desktop pairing QR + leas
     const unauth = await fetch(`${base}/pa-remote/status`);
     assert.equal(unauth.status, 401);
 
-    // 2. GET /pa-remote/status reflects live Go sidecar identity
+    // 2. GET /pa-remote/status reflects live Rust sidecar identity
     const statusRes = await fetch(`${base}/pa-remote/status`, { headers: { "x-test-auth": "ok" } });
     assert.equal(statusRes.status, 200);
     const status = await statusRes.json() as Record<string, unknown>;
@@ -131,7 +131,7 @@ test("PaRemoteService launches real Go sidecar, serves desktop pairing QR + leas
     assert.equal(dashboard.cards[0]?.id, dashboard.activity[0]?.cardId);
     assert.equal(dashboard.sources, null);
 
-    // 4. Grant browser lease via HTTP -> IPC -> Go sidecar
+    // 4. Grant browser lease via HTTP -> IPC -> Rust sidecar
     const leaseRes = await fetch(`${base}/pa-remote/browser/lease`, {
       method: "POST",
       headers: { "x-test-auth": "ok", "content-type": "application/json" },
@@ -146,7 +146,7 @@ test("PaRemoteService launches real Go sidecar, serves desktop pairing QR + leas
     const leaseJson = await leaseRes.json() as { granted: boolean };
     assert.equal(leaseJson.granted, true);
 
-    // 5. Revoke device -> deletes from app.sqlite AND notifies Go sidecar to revoke lease!
+    // 5. Revoke device -> deletes from app.sqlite AND notifies Rust sidecar to revoke lease!
     const revRes = await fetch(`${base}/pa-remote/devices/revoke`, {
       method: "POST",
       headers: { "x-test-auth": "ok", "content-type": "application/json" },

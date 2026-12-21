@@ -1,4 +1,4 @@
-//! 48 kHz mono, 20 ms. Both mobile platforms use the same packet format.
+//! 20 ms mono. Mobile runs at 48 kHz, host uses the negotiated PCM rates.
 //! Keep codec state per call, ignore duplicates and conceal short gaps.
 use anyhow::Result;
 use kodecs_opus::{Application, Decoder, Encoder, Mapping};
@@ -14,22 +14,27 @@ fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
 
 pub struct Uplink {
     enc: Encoder,
+    samples: usize,
     id: Vec<u8>,
     seq: u32,
 }
 impl Uplink {
     pub fn new() -> Result<Self> {
-        let mut enc = Encoder::new(48000, 1, Application::Voip)?;
+        Self::with_rate(48000)
+    }
+    pub fn with_rate(rate: u32) -> Result<Self> {
+        let mut enc = Encoder::new(rate, 1, Application::Voip)?;
         enc.set_bitrate(24000)?;
         Ok(Self {
             enc,
+            samples: rate as usize / 50,
             id: vec![],
             seq: 0,
         })
     }
     pub fn packet(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
         let (id, pcm) = split(bytes)?;
-        if pcm.len() != SAMPLES * 2 {
+        if pcm.len() != self.samples * 2 {
             return None;
         }
         if self.id != id {
@@ -46,7 +51,7 @@ impl Uplink {
         data[id.len()..id.len() + 4].copy_from_slice(&self.seq.to_be_bytes());
         let n = self
             .enc
-            .encode_float(&wave, &mut data[id.len() + 4..])
+            .encode_float(&wave[..self.samples], &mut data[id.len() + 4..])
             .ok()?;
         self.seq = self.seq.wrapping_add(1);
         data.truncate(id.len() + 4 + n);
@@ -55,13 +60,18 @@ impl Uplink {
 }
 pub struct Downlink {
     dec: Decoder,
+    samples: usize,
     id: Vec<u8>,
     last: Option<u32>,
 }
 impl Downlink {
     pub fn new() -> Result<Self> {
+        Self::with_rate(48000)
+    }
+    pub fn with_rate(rate: u32) -> Result<Self> {
         Ok(Self {
-            dec: Decoder::new(48000, &Mapping::family0(1)?)?,
+            samples: rate as usize / 50,
+            dec: Decoder::new(rate, &Mapping::family0(1)?)?,
             id: vec![],
             last: None,
         })
@@ -88,7 +98,10 @@ impl Downlink {
         for i in 0..=gap {
             let n = self
                 .dec
-                .decode_float(if i == gap { packet } else { &[] }, &mut pcm)
+                .decode_float(
+                    if i == gap { packet } else { &[] },
+                    &mut pcm[..self.samples],
+                )
                 .ok()?;
             for v in &pcm[..n] {
                 out.extend_from_slice(&((*v * 32768.0) as i16).to_le_bytes())

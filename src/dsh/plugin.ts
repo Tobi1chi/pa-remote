@@ -35,7 +35,7 @@ export const Config = Schema.object({
   plainLan: Schema.boolean().description("仅用于本地测试：关闭局域网自签 TLS"),
   relayUrl: Schema.string().description("加密控制通道的引导与恢复基址（如 Cloudflare Worker 自定义域名）"),
   relayAccessToken: Schema.string().description("云端中继防刷访问令牌（与主机端 E2EE 密钥隔离）"),
-  sidecarBin: Schema.string().description("Go sidecar 二进制路径，默认使用插件内置 bin/pa-remote-sidecar"),
+  sidecarBin: Schema.string().description("Rust sidecar 二进制路径，默认使用插件内置 bin/pa-remote-sidecar"),
 });
 
 export async function apply(ctx: Context, config: Config = {}): Promise<void> {
