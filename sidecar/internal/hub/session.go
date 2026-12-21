@@ -18,10 +18,10 @@ const MaxMessage = 8 << 20
 const Window = 12 << 20
 
 type payload struct {
-	seq        uint64
-	stream     string
-	data       []byte
-	directOnly bool
+	seq          uint64
+	stream       string
+	data         []byte
+	restrictedID string
 }
 type Session struct {
 	ID            string
@@ -82,8 +82,11 @@ type Send func([]byte) error
 
 func (s *Session) emit(m payload, send Send) error {
 	data := m.data
-	if m.directOnly && s.Path == "relay" {
-		data = []byte(`{"t":"hub.skip"}`)
+	if m.restrictedID != "" && (s.Path == "relay" || s.Path == "iroh-relay") {
+		// Never forward a restricted response on a relay. The opaque request ID
+		// lets the caller re-offer the same file even if path events arrive out of order.
+		data, _ = json.Marshal(control.Envelope{Type: "http.res", ID: m.restrictedID, Reason: "direct-required"})
+		m.restrictedID = ""
 		m.stream = "control"
 	}
 	sent := len(data)
@@ -93,6 +96,10 @@ func (s *Session) emit(m payload, send Send) error {
 		b[0] = 2
 		if n == len(data) {
 			b[1] = 1
+		}
+		// Process-local hint, stripped before encryption.
+		if m.restrictedID != "" {
+			b[1] |= 2
 		}
 		binary.BigEndian.PutUint64(b[2:], m.seq)
 		binary.BigEndian.PutUint64(b[10:], s.Rx)
@@ -117,7 +124,10 @@ func (s *Session) Send(e control.Envelope, send Send) error {
 		return errors.New("hub window full")
 	}
 	s.Tx++
-	m := payload{s.Tx, Kind(e), data, strings.HasPrefix(e.ID, "file-local-") || strings.HasPrefix(e.ID, "ext-local-")}
+	m := payload{seq: s.Tx, stream: Kind(e), data: data}
+	if strings.HasPrefix(e.ID, "file-local-") || strings.HasPrefix(e.ID, "ext-local-") {
+		m.restrictedID = e.ID
+	}
 	s.queue = append(s.queue, m)
 	s.Pending += len(data)
 	if send == nil {

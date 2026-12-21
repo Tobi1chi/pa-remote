@@ -7,6 +7,8 @@ node_modules/
 .wrangler/
 /bin/pa-remote-sidecar
 /bin/pa-remote-sidecar.exe
+/bin/pa-iroh
+/bin/pa-iroh.exe
 *.sqlite
 *.sqlite-*
 *.key

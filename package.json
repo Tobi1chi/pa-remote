@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (TS Cordis shell + Go pion/webrtc sidecar).",
+  "description": "DSH-OpenPA P2P-first, zero-knowledge remote transport and media edge plugin (Rust Iroh data transport, Go WebRTC media, TS Cordis shell).",
   "license": "MIT",
   "engines": {
     "node": ">=24.9.0",
@@ -23,7 +23,8 @@
     }
   },
   "scripts": {
-    "build:sidecar": "cd sidecar && CGO_ENABLED=0 go build -o ../bin/pa-remote-sidecar ./cmd/pa-remote-sidecar",
+    "build:iroh": "node bin/build-iroh.mjs",
+    "build:sidecar": "npm run build:iroh && cd sidecar && CGO_ENABLED=0 go build -o ../bin/pa-remote-sidecar ./cmd/pa-remote-sidecar",
     "test:sidecar": "cd sidecar && CGO_ENABLED=0 go test -v ./...",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",

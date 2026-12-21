@@ -3,7 +3,6 @@ package edge
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"os"
 	"strings"
@@ -11,15 +10,21 @@ import (
 
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/control"
 	"github.com/Tobi1chi/pa-remote/sidecar/internal/hub"
-	panoise "github.com/Tobi1chi/pa-remote/sidecar/internal/noise"
 	"github.com/google/uuid"
 	"github.com/pion/webrtc/v4"
 )
 
 func (p *peerSession) write(b []byte) error {
+	restricted := len(b) >= 18 && b[0] == 2 && b[1]&2 != 0
+	if restricted {
+		b[1] &^= 2
+	}
 	ct, err := p.noise.Encrypt(b)
 	if err != nil {
 		return err
+	}
+	if restricted && p.sendLocal != nil {
+		return p.sendLocal(ct)
 	}
 	return p.sendRaw(ct)
 }
@@ -66,6 +71,33 @@ func (p *peerSession) snapshot() map[string]any {
 		path = p.wire.Path
 	}
 	return map[string]any{"path": path, "epoch": p.wire.Epoch, "device": p.deviceID, "rx": p.wire.Rx, "tx": p.wire.Tx, "pendingBytes": p.wire.Pending, "bytes": counters}
+}
+
+// The helper writes asynchronously. Deny all new business immediately,
+// then give the terminal notification a bounded window for a transport ACK.
+func (p *peerSession) revoke() {
+	defer p.closeAll()
+	env := control.Envelope{Type: "device.revoked", Code: 4401}
+	p.sendMu.Lock()
+	if p.dead.Load() {
+		p.sendMu.Unlock()
+		return
+	}
+	if p.wire.ID == "" || p.active == nil || !strings.HasPrefix(p.wire.Path, "iroh-") {
+		p.sendMu.Unlock()
+		_ = p.sendEnvelope(env)
+		return
+	}
+	ack := make(chan struct{}, 1)
+	p.revokeAck = ack
+	err := p.wire.Send(env, p.active.write)
+	p.sendMu.Unlock()
+	if err == nil {
+		select {
+		case <-ack:
+		case <-time.After(time.Second):
+		}
+	}
 }
 func (s *Server) forget(p *peerSession) {
 	s.mu.Lock()
@@ -189,6 +221,20 @@ func (s *Server) acceptPacket(ctx context.Context, p *peerSession, b []byte) err
 	}
 	root.sendMu.Lock()
 	h := &root.wire
+	if root.revokeAck != nil {
+		defer root.sendMu.Unlock()
+		if p == root.active && b[0] == 2 {
+			_, err := h.Receive(b, p.write)
+			if err == nil && h.Pending == 0 {
+				select {
+				case root.revokeAck <- struct{}{}:
+				default:
+				}
+			}
+			return err
+		}
+		return nil
+	}
 	// Only the authenticated previous path can recover an upgrade whose
 	// ready was lost. Once the new path confirms, previous is retired.
 	if b[0] == '{' && h.ID != "" {
@@ -274,8 +320,12 @@ func (s *Server) acceptPacket(ctx context.Context, p *peerSession, b []byte) err
 	if h.ID != "" && !s.bound(root) {
 		return net.ErrClosed
 	}
-	if env.Kind == "hub" && env.Type == "rtc.offer" && h.ID == "" {
-		return net.ErrClosed
+	if env.Type == "hub.iroh" && h.ID != "" {
+		return s.offerIroh(root, env)
+	}
+	if env.Kind == "hub" && env.Type == "rtc.offer" {
+		// Pre-Iroh v2 clients can keep using the current authenticated path.
+		return root.sendEnvelope(control.Envelope{Type: "rtc.close", SessionID: env.SessionID})
 	}
 	return s.dispatchBusiness(ctx, root, env)
 }
@@ -291,60 +341,4 @@ func hubEnabled(id string) bool {
 		}
 	}
 	return false
-}
-func directServers(servers []webrtc.ICEServer) []webrtc.ICEServer {
-	var result []webrtc.ICEServer
-	for _, server := range servers {
-		for _, u := range server.URLs {
-			if strings.HasPrefix(u, "stun:") {
-				result = append(result, webrtc.ICEServer{URLs: []string{u}})
-			}
-		}
-	}
-	return result
-}
-
-// SDP rides the authenticated old route. Authenticate the new ordered stream
-// independently before accepting any session traffic. No TURN on this path.
-func (s *Server) hubChannel(owner *peerSession, m *managedPC, dc *webrtc.DataChannel) {
-	p := &peerSession{deviceID: owner.deviceID, path: "rtc-direct", closeFn: m.close, sendRaw: dc.Send}
-	m.dataPath.Store(p)
-	dc.OnClose(func() {
-		if p.parent.Load() != nil {
-			s.lost(p)
-		}
-		m.close()
-	})
-	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if msg.IsString {
-			go m.close()
-			return
-		}
-		if p.noise == nil {
-			answer, _, session, err := panoise.ResponderHandshake(s.id.PrivateKey, s.id.PublicKey, msg.Data, []byte(`{"ok":true}`))
-			if err != nil || session.PeerStaticBase64() != owner.noise.PeerStaticBase64() {
-				go m.close()
-				return
-			}
-			p.noise = session
-			if dc.Send(answer) != nil {
-				go m.close()
-			}
-			return
-		}
-		b, err := p.noise.Decrypt(msg.Data)
-		if err == nil && p.parent.Load() == nil {
-			var req attach
-			if json.Unmarshal(b, &req) != nil || req.Type != "hub.attach" {
-				err = errors.New("missing hub attach")
-			} else {
-				err = s.join(p, req, owner)
-			}
-		} else if err == nil {
-			err = s.acceptPacket(context.Background(), p, b)
-		}
-		if err != nil {
-			go m.close()
-		}
-	})
 }

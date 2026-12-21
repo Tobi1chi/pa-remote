@@ -2,7 +2,7 @@
 
 [Hub v2 升级、回退、协议样例与排障](docs/hub-v2.md)
 
-DSH-OpenPA 的服务端远程接入与媒体边缘插件：彻底摆脱 Tailscale，以 **P2P 优先（LAN 钉扎 TLS 直连 → WebRTC ICE P2P → 零知识中继兜底）** 与 **全程端到端加密（`Noise_IK_25519_ChaChaPoly_SHA256` + SDP-over-Noise + DTLS-SRTP）** 统一承载：
+DSH-OpenPA 的远程接入与媒体边缘插件。局域网优先钉扎直连。跨网使用 Worker 引导、Iroh QUIC 直连和官方开发 Relay 兜底。语音和浏览器沿用 WebRTC。
 
 1. **冷控制面**：多路复用透传 `/pa-app/*`（对话、审批、附件、配对）与聚合接口；
 2. **热媒体面 · 浏览器观看与接管**：严格只读默认 + 步骤边界（设备 + 任务 + 窗口）租约校验 + 断线即撤销写权 + 独立 `ffmpeg`（零 CGO）H.264 WebRTC VideoTrack；
@@ -10,7 +10,8 @@ DSH-OpenPA 的服务端远程接入与媒体边缘插件：彻底摆脱 Tailscal
 
 ## 目录结构（对齐 `.arch/graph.json` 星形骨架）
 
-- `sidecar/` — 纯 Go（`CGO_ENABLED=0`，`pion/webrtc` v4 + `flynn/noise`）单二进制边车（`edge_sidecar` / `control_proxy` / `browser_bridge` / `voice_bridge` / `relay` 客户端）
+- `sidecar/` — 纯 Go（`CGO_ENABLED=0`，`pion/webrtc` v4 + `flynn/noise`）主边车（`edge_sidecar` / `control_proxy` / `browser_bridge` / `voice_bridge` / `relay` 客户端）
+- `iroh/` — 共享 Rust 传输核心，主机进程 `bin/pa-iroh` 与手机原生库由同一份源码构建
 - `src/` — TypeScript DSH Cordis 宿主插件（`dsh_plugin`）、Unix Socket (`0600`) IPC、统一 `app.sqlite` 配对/吊销、无外部依赖内联 SVG 二维码与桌面 HTTP 接口
 - `worker/` — Cloudflare Worker 引导与中继（`relay_bootstrap`，Durable Objects WebSocket Hibernation，可选 Cloudflare Realtime TURN）
 - `bin/pa-remote-pair.ts` — 终端二维码配对与设备管理 CLI
@@ -18,7 +19,7 @@ DSH-OpenPA 的服务端远程接入与媒体边缘插件：彻底摆脱 Tailscal
 ## 构建与测试
 
 ```sh
-# 1. 编译纯 Go sidecar（零 CGO 单二进制）
+# 1. 编译 Go 主边车和 Rust Iroh helper，需 Go、rustup 和系统 C 编译器
 npm run build:sidecar
 
 # 2. 跑 Go 端到端测试（Noise IK / 零知识中继 / WebRTC SDP-over-Noise / 浏览器租约与撤权）

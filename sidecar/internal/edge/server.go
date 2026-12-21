@@ -89,7 +89,6 @@ type managedPC struct {
 	windowID  string
 	pc        *webrtc.PeerConnection
 	voice     *voice.Session
-	dataPath  atomic.Pointer[peerSession]
 	cancel    context.CancelFunc
 }
 
@@ -105,12 +104,15 @@ func (m *managedPC) close() {
 // The first authenticated path owns the logical session. Subsequent transports
 // attach to this owner without reopening upstream WebSockets or media peers.
 type peerSession struct {
-	id       string
-	deviceID string
-	noise    *panoise.Session
-	proxy    *control.Proxy
-	sendRaw  func(ciphertext []byte) error
-	closeFn  func()
+	id        string
+	deviceID  string
+	noise     *panoise.Session
+	proxy     *control.Proxy
+	sendRaw   func(ciphertext []byte) error
+	sendLocal func(ciphertext []byte) error
+	upgrade   atomic.Pointer[irohBridge]
+	revokeAck chan struct{}
+	closeFn   func()
 
 	mu       sync.Mutex
 	pcs      map[string]*managedPC
@@ -143,7 +145,7 @@ func (ps *peerSession) hasBrowserPeer(taskID, windowID string) bool {
 func (ps *peerSession) sendEnvelope(env control.Envelope) error {
 	ps.sendMu.Lock()
 	defer ps.sendMu.Unlock()
-	if ps.dead.Load() {
+	if ps.dead.Load() || ps.revokeAck != nil {
 		return net.ErrClosed
 	}
 	if ps.wire.ID != "" {
@@ -178,6 +180,9 @@ func (ps *peerSession) closeAll() {
 	ps.sendMu.Lock()
 	if ps.expiry != nil {
 		ps.expiry.Stop()
+	}
+	if bridge := ps.upgrade.Swap(nil); bridge != nil {
+		bridge.stop()
 	}
 	route := ps.active
 	prev := ps.previous
@@ -430,8 +435,7 @@ func (s *Server) RevokeDevice(deviceID string) int {
 
 	s.browser.RevokeByDevice(deviceID, "device-revoked")
 	for _, ps := range targets {
-		_ = ps.sendEnvelope(control.Envelope{Type: "device.revoked", Code: 4401})
-		ps.closeAll()
+		ps.revoke()
 	}
 	for _, m := range webTargets {
 		m.close()
@@ -804,12 +808,9 @@ func (s *Server) buildPeerConnection(
 	ctx context.Context,
 	req RTCOfferRequest,
 	onICE func(c webrtc.ICECandidateInit),
-	onCleanup func(*managedPC), owner *peerSession,
+	onCleanup func(*managedPC),
 ) (*managedPC, []webrtc.ICEServer, string, error) {
 	iceServers := s.fetchICEServers(ctx)
-	if req.Kind == "hub" {
-		iceServers = directServers(iceServers)
-	}
 
 	var settings webrtc.SettingEngine
 	if req.Kind == "voice" {
@@ -888,14 +889,6 @@ func (s *Server) buildPeerConnection(
 			if req.Kind == "voice" && state == webrtc.PeerConnectionStateDisconnected {
 				return // Pion transitions to Connected on recovery or Failed on expiry.
 			}
-			if req.Kind == "hub" {
-				if p := mpc.dataPath.Load(); p != nil && p.parent.Load() != nil {
-					s.lost(p)
-				}
-				if state != webrtc.PeerConnectionStateClosed {
-					go pc.Close()
-				}
-			}
 			mpc.cancel()
 			if onCleanup != nil {
 				onCleanup(mpc)
@@ -933,12 +926,6 @@ func (s *Server) buildPeerConnection(
 				_ = mpc.voice.HandleControl(msg.Data)
 			})
 			s.voice.SetControlChannel(mpc.voice, dc, mpc.close)
-		case "pa-hub-v2":
-			if req.Kind == "hub" && owner != nil {
-				s.hubChannel(owner, mpc, dc)
-			} else {
-				_ = dc.Close()
-			}
 		case "pa-probe":
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 				text := string(msg.Data)
@@ -988,7 +975,7 @@ func (s *Server) CreateWebRTCSession(ctx context.Context, req RTCOfferRequest) (
 			delete(s.webRTCs, req.SessionID)
 		}
 		s.mu.Unlock()
-	}, nil)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1085,7 +1072,7 @@ func (s *Server) handleNoiseRTCOffer(ctx context.Context, ps *peerSession, env c
 			delete(ps.pcs, env.SessionID)
 		}
 		ps.mu.Unlock()
-	}, ps)
+	})
 	ps.mu.Lock()
 	old := ps.pcs[env.SessionID]
 	if ps.pcs == nil || (pending != nil && old != pending) {

@@ -204,6 +204,9 @@ export class PaRemoteService {
       return;
     }
 
+    const helper = join(dirname(this.cfg.sidecarBin), process.platform === "win32" ? "pa-iroh.exe" : "pa-iroh");
+    if (!existsSync(helper)) this.logger?.warn("缺少同目录的 pa-iroh，跨网数据将沿用引导连接。请重建 build:sidecar。");
+
     this.ipcToken = randomBytes(24).toString("base64url");
     this.ipcSocketPath = this.chooseSocketPath();
     this.sidecarError = undefined;
