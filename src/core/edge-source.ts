@@ -15,6 +15,8 @@ export const observedAt = "coalesce(json_extract(body,'$.observedAt'),at)";
 // Use the listener's order, not the order in which watch workers finished.
 export const stream = "CASE WHEN entity='phone.notifications' THEN json_extract(body,'$.data.instance') ELSE '' END";
 export const position = "CASE WHEN entity='phone.notifications' THEN json_extract(body,'$.data.revision') ELSE at END";
+// Listener events can share a millisecond. Within one posting the revision decides, otherwise the last arrival.
+const revision = "CASE WHEN entity='phone.notifications' THEN json_extract(body,'$.data.revision') END";
 const notices = new Set(["notification.posted","notification.updated","notification.removed"]);
 type Notice = { instance: string; revision: number; at: number; state: { key: string; app: string; title?: string }; event: string };
 
@@ -80,6 +82,8 @@ export function edgeSource(db: DatabaseSync, attach: (sink?: EdgeSink) => void) 
       return count > 0 ? [item(row), ...adjacent(row,count,true), ...adjacent(row,count,false)] : [item(row)];
     },
     search, days: (range: Range) => search("",range,50),
+    // Event ids start with the pairing generation, which revocation and token rotation remove.
+    retained: (id: string) => !!db.prepare("SELECT 1 FROM edge_node WHERE generation=?").get(id.slice(0,36)),
     observe(since?: string) {
       const last = db.prepare(`SELECT max(${observedAt}) AS at FROM edge_report`).get()?.at;
       if (!last) return;
@@ -91,9 +95,10 @@ export function edgeSource(db: DatabaseSync, attach: (sink?: EdgeSink) => void) 
           latest: { ref: "mobile-edge:"+change.seq, at: stamp(Number(change.recent)), kind: String(change.kind), text: "手机已上报" },
         })) : [];
       const latest = db.prepare(`SELECT seq,device,kind,entity,body,fresh AS at, reports FROM (
-        SELECT *, ${observedAt} AS fresh, count(*) FILTER (WHERE at>=?) OVER (PARTITION BY device,entity) AS reports, row_number() OVER
-        (PARTITION BY device,entity ORDER BY ${observedAt} DESC,seq DESC) AS rank
-        FROM edge_report WHERE entity IS NOT NULL AND kind='report')
+        SELECT *, row_number() OVER (PARTITION BY device,entity ORDER BY fresh DESC,arrival DESC,${revision} DESC,seq DESC) AS rank FROM (
+          SELECT *, count(*) FILTER (WHERE at>=?) OVER (PARTITION BY device,entity) AS reports,
+            max(seq) OVER (PARTITION BY device,entity,fresh,${stream}) AS arrival
+          FROM (SELECT *, ${observedAt} AS fresh FROM edge_report WHERE entity IS NOT NULL AND kind='report')))
         WHERE rank=1 ORDER BY fresh DESC,seq DESC LIMIT 12`).all(since ? Date.parse(since) : null) as unknown as (Report & {reports:number})[];
       const entities = latest.map(row => {
         const { data } = JSON.parse(row.body);
