@@ -1,11 +1,35 @@
 use super::*;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use std::process::Stdio;
 use tokio::{io::AsyncReadExt, process::Command};
 
+/// The phone sees the whole display, CDP counts from the page's top left corner.
+/// `None` is a spot outside the page, such as the address bar.
+fn page_point(view: &V, x: f64, y: f64) -> Option<(f64, f64)> {
+    let n = |i: usize| view[i].as_f64();
+    let (left, top, outer, zoom) = (n(0)?, n(1)?, n(2)?, n(5)?);
+    let (width, height) = (n(3)? * zoom, n(4)? * zoom);
+    let (x, y) = (x - left, y - (top + outer - height));
+    (x >= 0.0 && y >= 0.0 && x < width && y < height).then_some((x, y))
+}
+/// Chrome acts on these keys only when the key code comes along.
+fn key_events(key: &str) -> Result<Vec<V>> {
+    let code = match key {
+        "Enter" => 13,
+        "Backspace" => 8,
+        "Tab" => 9,
+        _ => bail!("unsupported key"),
+    };
+    let event = |kind: &str| json!({"type":kind,"key":key,"code":key,"windowsVirtualKeyCode":code});
+    let mut down = event("keyDown");
+    if key == "Enter" {
+        down["text"] = json!("\r");
+    }
+    Ok(vec![down, event("keyUp")])
+}
 async fn input(cdp: usize, msg: Message) -> Result<()> {
     let data: V = serde_json::from_str(msg.to_text()?)?;
-    let e = &data["event"];
+    let mut e = data["event"].clone();
     let targets: Vec<V> = reqwest::Client::builder()
         .no_proxy()
         .build()?
@@ -25,7 +49,26 @@ async fn input(cdp: usize, msg: Message) -> Result<()> {
         "not local"
     );
     let mut ws = dial(url, "", "").await?;
-    let (method, events) = match text(e, "kind") {
+    if matches!(text(&e, "kind"), "tap" | "move" | "scroll") {
+        ws.send(Message::text(
+            json!({"id":0,"method":"Runtime.evaluate","params":{"returnByValue":true,"expression":
+                "[screenX,screenY,outerHeight,innerWidth,innerHeight,devicePixelRatio]"}})
+            .to_string(),
+        ))
+        .await?;
+        // A page that is stuck, for example behind a dialog, gives no answer and takes no pointer.
+        let Ok(Some(reply)) = timeout(Duration::from_millis(1500), ws.next()).await else {
+            return Ok(());
+        };
+        let reply: V = serde_json::from_str(reply?.to_text()?)?;
+        let (x, y) = (e["x"].as_f64().context("x")?, e["y"].as_f64().context("y")?);
+        let Some((x, y)) = page_point(&reply["result"]["result"]["value"], x, y) else {
+            return Ok(());
+        };
+        e["x"] = json!(x);
+        e["y"] = json!(y);
+    }
+    let (method, events) = match text(&e, "kind") {
         "tap" => (
             "Input.dispatchMouseEvent",
             ["mousePressed", "mouseReleased"]
@@ -43,20 +86,24 @@ async fn input(cdp: usize, msg: Message) -> Result<()> {
             ],
         ),
         "text" | "otp" => ("Input.insertText", vec![json!({"text":e["text"]})]),
-        "key" => (
-            "Input.dispatchKeyEvent",
-            ["keyDown", "keyUp"]
-                .map(|t| json!({"type":t,"key":e["key"]}))
-                .to_vec(),
-        ),
+        "key" => ("Input.dispatchKeyEvent", key_events(text(&e, "key"))?),
         _ => bail!("invalid input"),
     };
+    let sent = events.len();
     for (i, params) in events.into_iter().enumerate() {
         ws.send(Message::text(
             json!({"id":i+1,"method":method,"params":params}).to_string(),
         ))
         .await?
     }
+    // Chrome drops a scroll that is still running when its connection closes. A click that
+    // opens a dialog is answered only once the dialog is gone, so do not insist.
+    let _ = timeout(Duration::from_millis(500), async {
+        for _ in 0..sent {
+            ws.next().await;
+        }
+    })
+    .await;
     Ok(())
 }
 async fn capture(cfg: &Config, sid: &str, out: &Output) -> Result<()> {
@@ -171,4 +218,29 @@ pub async fn run(
     let _ = out
         .envelope(json!({"t":"media.close","sessionId":sid,"reason":"capture-unavailable"}))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_is_counted_from_the_page() {
+        // 1440x900 display, 88 px of tabs and address bar above the page.
+        let view = json!([0, 0, 899, 1439, 811, 1]);
+        assert_eq!(page_point(&view, 264.0, 302.0), Some((264.0, 214.0)));
+        assert_eq!(page_point(&view, 264.0, 40.0), None);
+        // A zoomed page reports fewer CSS pixels for the same area.
+        let zoomed = json!([0, 0, 899, 719.5, 405.5, 2]);
+        assert_eq!(page_point(&zoomed, 264.0, 302.0), Some((264.0, 214.0)));
+        assert_eq!(page_point(&V::Null, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn keys_carry_their_codes() {
+        let enter = key_events("Enter").unwrap();
+        assert_eq!((&enter[0]["windowsVirtualKeyCode"], &enter[0]["text"]), (&json!(13), &json!("\r")));
+        assert_eq!(key_events("Backspace").unwrap()[0]["windowsVirtualKeyCode"], 8);
+        assert!(key_events("F12").is_err());
+    }
 }
