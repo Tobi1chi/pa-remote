@@ -3,14 +3,14 @@ use futures_util::{SinkExt, StreamExt};
 use std::process::Stdio;
 use tokio::{io::AsyncReadExt, process::Command};
 
-/// The phone sees the whole display, CDP counts from the page's top left corner.
+/// The phone sees the whole display, CDP counts CSS pixels from the page's top left corner.
 /// `None` is a spot outside the page, such as the address bar.
 fn page_point(view: &V, x: f64, y: f64) -> Option<(f64, f64)> {
     let n = |i: usize| view[i].as_f64();
     let (left, top, outer, zoom) = (n(0)?, n(1)?, n(2)?, n(5)?);
     let (width, height) = (n(3)? * zoom, n(4)? * zoom);
     let (x, y) = (x - left, y - (top + outer - height));
-    (x >= 0.0 && y >= 0.0 && x < width && y < height).then_some((x, y))
+    (x >= 0.0 && y >= 0.0 && x < width && y < height).then_some((x / zoom, y / zoom))
 }
 /// Chrome acts on these keys only when the key code comes along.
 fn key_events(key: &str) -> Result<Vec<V>> {
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(page_point(&view, 264.0, 40.0), None);
         // A zoomed page reports fewer CSS pixels for the same area.
         let zoomed = json!([0, 0, 899, 719.5, 405.5, 2]);
-        assert_eq!(page_point(&zoomed, 264.0, 302.0), Some((264.0, 214.0)));
+        assert_eq!(page_point(&zoomed, 264.0, 302.0), Some((132.0, 107.0)));
         assert_eq!(page_point(&V::Null, 1.0, 1.0), None);
     }
 
