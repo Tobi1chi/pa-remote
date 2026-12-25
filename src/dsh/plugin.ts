@@ -73,6 +73,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       authenticate: req => connection.requestRejection(req),
       mobileMemory: () => ctx.get("paMobileMemory") as ReturnType<NonNullable<HttpRouteOptions["mobileMemory"]>>,
       mobileIdentity: () => ctx.get("paMobileIdentity") as ReturnType<NonNullable<HttpRouteOptions["mobileIdentity"]>>,
+      mobileSettings: () => ctx.get("paMobileSettings") as ReturnType<NonNullable<HttpRouteOptions["mobileSettings"]>>,
+      mobileControl: () => ctx.get("paMobileControl") as ReturnType<NonNullable<HttpRouteOptions["mobileControl"]>>,
       mobileSense: signals.publish,
       edgeSync: edge.sync,
       extension: extensions.handle,

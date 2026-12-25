@@ -48,6 +48,11 @@ export interface HttpRouteOptions {
     upload(bytes: Buffer): Promise<void>;
     avatar(): Promise<{ bytes: Buffer; mime: string } | undefined>;
   } | undefined;
+  mobileSettings?(): {
+    read(): Promise<unknown>;
+    write(change: Record<string, unknown>): Promise<string | undefined>;
+  } | undefined;
+  mobileControl?(): { stop(): Promise<unknown> } | undefined;
   mobileSense?(device: string, input: Record<string, unknown>): Promise<number>;
   extension?(device:string, token:string, input:Record<string,unknown>): Promise<Record<string,unknown>>;
   edgeSync?(device: string, token: string, input: Record<string, unknown>): Promise<unknown>;
@@ -192,6 +197,38 @@ export function createHttpRoutes(options: HttpRouteOptions): WebRoute[] {
           json(res, 200, identity.read());
         } catch {
           json(res, 400, { error: "identity-request-failed" });
+        }
+      },
+    },
+    {
+      kind: "exact",
+      path: "/pa-app/mobile/settings",
+      handler: async (req, res) => {
+        if (!paired(req)) return json(res, 401, { error: "unauthorized" });
+        if (req.method !== "GET" && req.method !== "POST") return json(res, 405, { error: "method-not-allowed" });
+        const settings = options.mobileSettings?.();
+        if (!settings) return json(res, 503, { error: "settings-unavailable" });
+        try {
+          const refused = req.method === "POST" ? await settings.write(await readJson(req)) : undefined;
+          if (refused) return json(res, refused === "settings-unavailable" ? 503 : 400, { error: refused });
+          json(res, 200, await settings.read());
+        } catch {
+          json(res, 400, { error: "settings-request-failed" });
+        }
+      },
+    },
+    {
+      kind: "exact",
+      path: "/pa-app/mobile/stop",
+      handler: async (req, res) => {
+        if (!paired(req)) return json(res, 401, { error: "unauthorized" });
+        if (req.method !== "POST") return json(res, 405, { error: "method-not-allowed" });
+        const control = options.mobileControl?.();
+        if (!control) return json(res, 503, { error: "control-unavailable" });
+        try {
+          json(res, 200, await control.stop());
+        } catch {
+          json(res, 503, { error: "stop-failed" });
         }
       },
     },
