@@ -68,6 +68,12 @@ curl -fsS https://relay.yourdomain.com/health
 
 语音在 Rust 内直接编解码，浏览器需要含 libx264 和 x11grab 的 FFmpeg。手机与主机必须同时支持 Iroh 媒体。主机设置中的「测 Iroh」向一台已连接的原生手机发请求，显示控制消息往返耗时。没有设备时会提示不可用。Worker 可以转送加密的 Hub 业务和恢复会话，音频、视频依赖 Iroh 可用。
 
+## 手机上的快捷设置
+
+已配对的手机可用 `GET /pa-app/mobile/settings` 读取主 PA 的模型、免打扰和主动找你的次数，用 `POST` 每次改一项：`model`（`provider/model`，须在已列出的模型里）、`quietMinutes`（从现在起安静的分钟数，最长 1440，0 为结束）、`quietDaily`（每天固定时段的开关）或 `dailyNotifyCap`（2、5、10）。实际读写由 `pa-agentmsg` 的 `paMobileSettings` 服务完成，与网页设置写入同一份配置。审批开关不在其中，只能在电脑上改。
+
+`POST /pa-app/mobile/stop` 让主 PA 立刻停下：中断当前这一轮和她派出去的编程、浏览器子任务，返回 `stopped`、`workers`、`background`、`settled`。已经完成的步骤不会撤销，她和子任务放在后台的命令继续运行，数量见 `background`。还没读到的消息留到下一次。由 `pa-agentmsg` 的 `paMobileControl` 服务完成。
+
 ## 手机运行状态
 
 在 OpenPA 部署目录执行 `node modules/pa-remote/bin/pa-mobile-status.ts --data-dir run/data --hours 48`。该命令以只读方式读取 app.sqlite 的连接、感知分段时钟和命令回执。edge_transfer、edge_command_history 不复制观测值及命令正文，保留窗口 14 天，在有同步时清理。配套的 pa-imgateway/app 写入连接记录。缺失表返回 null。手机与主机的时钟可能不同。

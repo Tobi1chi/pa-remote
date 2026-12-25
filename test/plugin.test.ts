@@ -46,9 +46,16 @@ test("PaRemoteService launches real Rust sidecar, serves desktop pairing QR + le
     }),
   });
 
+  const settingChanges: Record<string, unknown>[] = [];
+  let stops = 0;
   const routes = createHttpRoutes({
     service,
     authenticate: req => (req.headers["x-test-auth"] === "ok" ? undefined : 401),
+    mobileSettings: () => ({
+      read: async () => ({ dailyNotifyCap: settingChanges.length ? 2 : 5 }),
+      write: async change => change.dailyNotifyCap === 2 ? void settingChanges.push(change) : "invalid-change",
+    }),
+    mobileControl: () => ({ stop: async () => ({ stopped: true, stops: ++stops }) }),
     mobileDashboard: () => ({
       agentmsg: {
         openCards: () => [{ id: "card-1", goal: "复核日程", status: "已确认", next: "", waiting: "", updatedAt: new Date().toISOString() }],
@@ -131,6 +138,25 @@ test("PaRemoteService launches real Rust sidecar, serves desktop pairing QR + le
     assert.equal(dashboard.cards[0]?.id, dashboard.activity[0]?.cardId);
     assert.equal(dashboard.sources, null);
 
+    // Settings need the pairing token, a page login is not enough
+    const settingsUrl = `${base}/pa-app/mobile/settings`;
+    const change = (body: unknown, headers: Record<string, string> = dashboardHeaders) =>
+      fetch(settingsUrl, { method: "POST", headers, body: JSON.stringify(body) });
+    assert.equal((await change({ dailyNotifyCap: 2 }, { "x-test-auth": "ok" })).status, 401);
+    assert.deepEqual(await (await fetch(settingsUrl, { headers: dashboardHeaders })).json(), { dailyNotifyCap: 5 });
+    const refused = await change({ externalMail: false });
+    assert.deepEqual([refused.status, await refused.json()], [400, { error: "invalid-change" }]);
+    assert.deepEqual(await (await change({ dailyNotifyCap: 2 })).json(), { dailyNotifyCap: 2 });
+    assert.deepEqual(settingChanges, [{ dailyNotifyCap: 2 }]);
+
+    // Stopping her needs the pairing token too, and never happens on a read
+    const stop = (method: string, headers: Record<string, string> = dashboardHeaders) =>
+      fetch(`${base}/pa-app/mobile/stop`, { method, headers });
+    assert.equal((await stop("POST", { "x-test-auth": "ok" })).status, 401);
+    assert.equal((await stop("GET")).status, 405);
+    assert.equal(stops, 0);
+    assert.deepEqual(await (await stop("POST")).json(), { stopped: true, stops: 1 });
+
     // 4. Grant browser lease via HTTP -> IPC -> Rust sidecar
     const leaseRes = await fetch(`${base}/pa-remote/browser/lease`, {
       method: "POST",
@@ -156,6 +182,7 @@ test("PaRemoteService launches real Rust sidecar, serves desktop pairing QR + le
     const revJson = await revRes.json() as { removed: boolean };
     assert.equal(revJson.removed, true);
     assert.equal((await fetch(dashboardUrl, { headers: dashboardHeaders })).status, 401);
+    assert.equal((await change({ dailyNotifyCap: 2 })).status, 401);
 
     const statusAfter = await (await fetch(`${base}/pa-remote/status`, { headers: { "x-test-auth": "ok" } })).json() as { activeLeases: unknown[]; devices: unknown[] };
     assert.equal(statusAfter.activeLeases.length, 0);
