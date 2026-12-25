@@ -10,7 +10,7 @@ use hyper::{
     body::{Bytes, Incoming},
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::{client::proxy::matcher::Matcher, rt::TokioIo};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
     fs,
@@ -18,12 +18,71 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path as FilePath,
 };
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpStream,
+};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::{
-    WebSocketStream,
+    MaybeTlsStream, WebSocketStream,
     tungstenite::{handshake::derive_accept_key, protocol::Role},
 };
+
+/// The relay is the only Hub address outside the home network, so it follows
+/// HTTPS_PROXY and NO_PROXY. Other proxy kinds than HTTP are not spoken here.
+async fn dial_relay(
+    url: &str,
+    token: &str,
+    proxies: &Matcher,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+    let target: hyper::Uri = url.parse()?;
+    let Some(proxy) = proxies
+        .intercept(&target)
+        .filter(|p| p.uri().scheme_str() == Some("http"))
+    else {
+        return dial(url, token, "").await;
+    };
+    let port = if target.scheme_str() == Some("https") {
+        443
+    } else {
+        80
+    };
+    let authority = format!(
+        "{}:{}",
+        target.host().context("missing relay host")?,
+        target.port_u16().unwrap_or(port)
+    );
+    let mut tcp = TcpStream::connect(format!(
+        "{}:{}",
+        proxy.uri().host().context("missing proxy host")?,
+        proxy.uri().port_u16().unwrap_or(80)
+    ))
+    .await?;
+    let mut connect =
+        format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
+    if let Some(auth) = proxy.basic_auth() {
+        connect.extend(b"Proxy-Authorization: ");
+        connect.extend(auth.as_bytes());
+        connect.extend(b"\r\n");
+    }
+    connect.extend(b"\r\n");
+    tcp.write_all(&connect).await?;
+    // Byte by byte: anything after the blank line already belongs to the relay.
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        ensure!(head.len() < 8192, "oversized proxy reply");
+        head.push(tcp.read_u8().await?);
+    }
+    ensure!(
+        head.starts_with(b"HTTP/1.") && head.get(8..10) == Some(b" 2"),
+        "proxy refused the relay"
+    );
+    Ok(
+        tokio_tungstenite::client_async_tls(ws_request(url, token)?, tcp)
+            .await?
+            .0,
+    )
+}
 
 pub fn persist(path: &FilePath, data: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", id()));
@@ -271,10 +330,10 @@ impl Net {
         );
         let mut ws = timeout(
             Duration::from_secs(15),
-            dial(
+            dial_relay(
                 &url,
                 &std::env::var("PA_REMOTE_RELAY_TOKEN").unwrap_or_default(),
-                "",
+                &Matcher::from_env(),
             ),
         )
         .await??;
@@ -380,4 +439,82 @@ pub fn ipc(path: &FilePath, tx: mpsc::Sender<Rpc>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Answers one CONNECT, then acts as the relay behind it.
+    async fn proxy(
+        reply: &'static str,
+    ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let at = listener.local_addr()?.to_string();
+        let served = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(tcp.read_u8().await?);
+            }
+            tcp.write_all(reply.as_bytes()).await?;
+            if reply.contains(" 200 ") {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await?;
+                ws.send(Message::text("relay")).await?;
+            }
+            Ok(String::from_utf8(head)?)
+        });
+        Ok((at, served))
+    }
+
+    #[tokio::test]
+    async fn relay_goes_through_the_system_proxy() -> Result<()> {
+        timeout(Duration::from_secs(5), async {
+            let (at, served) = proxy("HTTP/1.1 200 Connection established\r\n\r\n").await?;
+            let proxies = Matcher::builder()
+                .http(format!("http://user:pass@{at}"))
+                .build();
+            // The name does not resolve: only the proxy can reach it.
+            let mut ws =
+                dial_relay("http://relay.invalid/room/a?role=host", "t", &proxies).await?;
+            assert_eq!(ws.next().await.context("closed")??, Message::text("relay"));
+            let head = served.await??;
+            assert!(head.starts_with("CONNECT relay.invalid:80 HTTP/1.1\r\n"));
+            assert!(head.contains("Proxy-Authorization: Basic dXNlcjpwYXNz\r\n"));
+            // The relay's own credential must not reach the proxy.
+            assert!(!head.contains("Bearer"));
+
+            let (at, _served) = proxy("HTTP/1.1 502 Bad Gateway\r\n\r\n").await?;
+            let proxies = Matcher::builder().http(format!("http://{at}")).build();
+            assert!(
+                dial_relay("http://relay.invalid/", "t", &proxies)
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn relay_is_dialled_directly_when_the_proxy_excludes_it() -> Result<()> {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}/room/a", listener.local_addr()?);
+            let served = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await?;
+                tokio_tungstenite::accept_async(tcp).await?;
+                Ok::<_, anyhow::Error>(())
+            });
+            // Port 1 refuses connections, so using the proxy would fail.
+            let proxies = Matcher::builder()
+                .all("http://127.0.0.1:1")
+                .no("127.0.0.1")
+                .build();
+            dial_relay(&url, "t", &proxies).await?;
+            served.await?
+        })
+        .await?
+    }
 }
