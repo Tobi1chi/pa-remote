@@ -35,6 +35,27 @@ function item(row: Report) {
     text: JSON.stringify(data), meta: { node: row.device, entity: row.entity } };
 }
 
+/** Rides, trains, flights and navigation shown as live cards. A snapshot of every card on screen. */
+export const liveEntity = "phone.live_activities";
+// The full cards stay readable by ref. Recurring context gets the visible sentences.
+function liveCards(state: unknown[]) {
+  return state.slice(0,4).flatMap(card => {
+    if (!card || typeof card !== "object") return [];
+    const { app, business, lines } = card as { app?: unknown; business?: unknown; lines?: unknown };
+    const text = Array.isArray(lines) ? lines.filter(line => typeof line === "string").join(" · ").slice(0,240) : "";
+    return [{ app, ...(business ? { business } : {}), text }];
+  });
+}
+/** The newest state a phone reported by itself, for when it cannot be asked. */
+export function lastReading(db: DatabaseSync, device: string, entity: string) {
+  const row = db.prepare(`SELECT seq,body,${observedAt} AS at FROM edge_report
+    WHERE device=? AND entity=? AND kind='report' ORDER BY ${observedAt} DESC,seq DESC LIMIT 1`).get(device,entity);
+  if (!row) return;
+  const at = Number(row.at);
+  return { ref: "mobile-edge:"+row.seq, at: stamp(at), stale: Date.now()-at > 30*60_000,
+    state: JSON.parse(String(row.body)).data.state };
+}
+
 export function edgeSource(db: DatabaseSync, attach: (sink?: EdgeSink) => void) {
   // Time neighbours must belong to the same device and stream. Android can
   // reuse a notification key after removal, even in a different conversation.
@@ -109,7 +130,8 @@ export function edgeSource(db: DatabaseSync, attach: (sink?: EdgeSink) => void) 
         return { node: row.device, entity: row.entity, at: stamp(row.at), ref: "mobile-edge:"+row.seq,
           source: row.entity?.startsWith("derived.") ? "derived" : "phone-report", stale,
           ...(since ? { reports:row.reports } : {}),
-          ...(safe ? { state:value } : {}) };
+          ...(safe ? { state:value } : {}),
+          ...(!stale && row.entity === liveEntity && Array.isArray(value) ? { state:liveCards(value) } : {}) };
       });
       return { at: stamp(Number(last)), state: {entities}, changes };
     },

@@ -216,3 +216,47 @@ test("the sync route checks the pairing before the batch and asks for a retry wh
   assert.equal((await post(batch)).status, 401);
   assert.equal(h.events.length, 1);
 });
+
+const trip = (id: string, at: number, cards: object[], extra: object = {}) =>
+  ({ id, kind: "report", at, data: { entity: "phone.live_activities", at, state: cards, attributes: {}, ...extra } });
+const ride = (status: string) => ({ key: "0|org.example.ride|1", app: "org.example.ride", at: base, source: "miui.focus",
+  business: "taxi", lines: ["模拟打车", status, "京A·T0000"], fields: { "baseInfo.title": status } });
+type Live = { status: string; node?: string; last?: { ref: string; stale: boolean; state: { lines: string[] }[] } };
+
+test("the current trip is in the recurring summary, and an ended trip is empty", async t => {
+  const h = setup(t);
+  await h.sync([trip("a", base, [ride("司机正在赶来")]), trip("b", base + 20_000, [ride("司机已到达")])]);
+  const [entity] = h.edge.source.observe()?.state.entities ?? [];
+  assert.deepEqual(entity.state, [{ app: "org.example.ride", business: "taxi", text: "模拟打车 · 司机已到达 · 京A·T0000" }]);
+  assert.equal(JSON.parse(h.edge.source.read(entity.ref)[0].text).state[0].fields["baseInfo.title"], "司机已到达");
+  await h.sync([trip("c", base + 40_000, [])]);
+  assert.deepEqual(h.edge.source.observe()?.state.entities[0].state, []);
+  assert.equal(h.stored(), 3, "earlier stages of the trip stay searchable");
+});
+
+test("a renewed trip advances its clock, and an old one leaves the summary", async t => {
+  const h = setup(t);
+  const old = Date.now() - 40 * 60_000;
+  await h.sync([trip("a", old, [ride("行程中")])]);
+  assert.equal(h.edge.source.observe()?.state.entities[0].state, undefined, "stale text is not shown as current");
+  await h.sync([trip("b", base, [ride("行程中")], { freshnessOnly: true })]);
+  assert.equal(h.stored(), 1);
+  assert.deepEqual(h.edge.source.observe()?.state.entities[0].state,
+    [{ app: "org.example.ride", business: "taxi", text: "模拟打车 · 行程中 · 京A·T0000" }]);
+});
+
+test("asking an unreachable phone about a trip returns its last report, never as completed", async t => {
+  const h = setup(t);
+  h.pair("other", "other-token");
+  await h.sync([trip("a", base, [ride("司机已到达")])]);
+  await h.sync([], "other", "other-token");
+  h.db.prepare("UPDATE edge_node SET seen=?").run(Date.now() - 600_000);
+  const ask = (node: string, entity = "phone.live_activities") =>
+    h.edge.invoke("observe", { node, action: "read", entity }) as Promise<Live>;
+  const reply = await ask("phone");
+  assert.equal(reply.status, "pending");
+  assert.equal(reply.last?.stale, false);
+  assert.deepEqual(reply.last?.state[0].lines, ["模拟打车", "司机已到达", "京A·T0000"]);
+  assert.equal((await ask("other")).last, undefined, "another phone's trip is not borrowed");
+  assert.equal((await ask("phone", "phone.battery")).last, undefined);
+});
