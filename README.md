@@ -60,7 +60,7 @@ curl -fsS https://relay.yourdomain.com/health
 
 默认关闭 workers.dev 和预览 URL。部署时保留相同的 `--domain` 参数。健康检查可公开访问。缺少主机密钥时，Worker 拒绝所有房间请求。主机使用 Authorization 请求头认证，配对二维码仅携带由主机派生的房间访问凭证。手机无法使用它替换主机。
 
-在主机网页的「设置 → 通道 → 手机配对」填入中继地址和主机密钥，或配置环境变量 `PA_REMOTE_RELAY_URL`、`PA_REMOTE_RELAY_TOKEN` 并重启。私有运行目录的 `pa-remote/config.json` 设置优先于环境变量。原有局域网配对不受影响。首次启用中继、更换域名或轮换密钥后，手机需要重新扫描配对码以获得新参数。
+在主机网页的「设置 → 通道 → 手机配对」填入中继地址和主机密钥，或配置环境变量 `PA_REMOTE_RELAY_URL`、`PA_REMOTE_RELAY_TOKEN` 并重启。私有运行目录的 `pa-remote/config.json` 设置优先于环境变量。主机连接 Worker 时遵守 `HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，仅支持 HTTP 代理，其他类型的代理按直连处理。原有局域网配对不受影响。首次启用中继、更换域名或轮换密钥后，手机需要重新扫描配对码以获得新参数。
 
 关闭手机 Wi-Fi 后确认可以连接。客户端优先走局域网，失败时经 WSS 在加密房间中交换 Noise 密文。服务端只接受已完成配对的密钥，首次配对请求除外。
 
@@ -73,6 +73,10 @@ curl -fsS https://relay.yourdomain.com/health
 已配对的手机可用 `GET /pa-app/mobile/settings` 读取主 PA 的模型、免打扰和主动找你的次数，用 `POST` 每次改一项：`model`（`provider/model`，须在已列出的模型里）、`quietMinutes`（从现在起安静的分钟数，最长 1440，0 为结束）、`quietDaily`（每天固定时段的开关）或 `dailyNotifyCap`（2、5、10）。实际读写由 `pa-agentmsg` 的 `paMobileSettings` 服务完成，与网页设置写入同一份配置。审批开关不在其中，只能在电脑上改。
 
 `POST /pa-app/mobile/stop` 让主 PA 立刻停下：中断当前这一轮和她派出去的编程、浏览器子任务，返回 `stopped`、`workers`、`background`、`settled`。已经完成的步骤不会撤销，她和子任务放在后台的命令继续运行，数量见 `background`。还没读到的消息留到下一次。由 `pa-agentmsg` 的 `paMobileControl` 服务完成。
+
+## 手机通知规则技能
+
+插件附带 [`phone-rules`](skills/phone-rules/SKILL.md) 技能，教 PA 用手机本地规则过滤和去重通知。它随插件注册和卸载，不用另外安装。主 PA 用 `pa guide '{"name":"phone-rules"}'` 读取，这需要主机带有 `pa guide` 命令。
 
 ## 手机运行状态
 

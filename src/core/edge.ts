@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { edgeHistory } from "./edge-history.ts";
 import { UnifiedPairStore } from "./pair-store.ts";
 import type { ResolvedConfig } from "./config.ts";
-import { edgeSource, isNotification, observedAt, position, stream, type EdgeSink } from "./edge-source.ts";
+import { edgeSource, isNotification, lastReading, liveEntity, observedAt, position, stream, type EdgeSink } from "./edge-source.ts";
 
 type Fields = Record<string, unknown>;
 const day = 86_400_000;
@@ -94,7 +94,13 @@ export function createEdge(config: ResolvedConfig) {
     const until = Date.now() + (device.recentlySeen ? 24_000 : 0);
     while (!closed) {
       const reply = result(device.id,commandId);
-      if (reply.status !== "pending" || Date.now() >= until) return { ...reply, node: device.id };
+      if (reply.status !== "pending" || Date.now() >= until) {
+        // A trip matters most when the phone is briefly out of reach. Its last report
+        // carries its own time and never looks like a completed reading.
+        const last = reply.status !== "completed" && tool === "observe" && input.action === "read" &&
+          input.entity === liveEntity && lastReading(db,device.id,liveEntity);
+        return { ...reply, node: device.id, ...(last ? { last } : {}) };
+      }
       await sleep(250);
     }
     return { status: "unknown", commandId };
