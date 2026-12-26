@@ -74,6 +74,10 @@ curl -fsS https://relay.yourdomain.com/health
 
 `POST /pa-app/mobile/stop` 让主 PA 立刻停下：中断当前这一轮和她派出去的编程、浏览器子任务，返回 `stopped`、`workers`、`background`、`settled`。已经完成的步骤不会撤销，她和子任务放在后台的命令继续运行，数量见 `background`。还没读到的消息留到下一次。由 `pa-agentmsg` 的 `paMobileControl` 服务完成。
 
+## 手机通知规则技能
+
+插件附带 [`phone-rules`](skills/phone-rules/SKILL.md) 技能，教 PA 用手机本地规则过滤和去重通知。它随插件注册和卸载，不用另外安装。主 PA 用 `pa guide '{"name":"phone-rules"}'` 读取，这需要主机带有 `pa guide` 命令。
+
 ## 手机运行状态
 
 在 OpenPA 部署目录执行 `node modules/pa-remote/bin/pa-mobile-status.ts --data-dir run/data --hours 48`。该命令以只读方式读取 app.sqlite 的连接、感知分段时钟和命令回执。edge_transfer、edge_command_history 不复制观测值及命令正文，保留窗口 14 天，在有同步时清理。配套的 pa-imgateway/app 写入连接记录。缺失表返回 null。手机与主机的时钟可能不同。

@@ -7,6 +7,7 @@ import { createMobileSense, type MobileSenseGateway } from "../core/mobile-sense
 import type { MobileDashboardServices } from "../core/mobile-dashboard.ts";
 import { createExtensions } from "../core/extensions.ts";
 import { createEdge } from "../core/edge.ts";
+import { installPhoneRules } from "./skill.ts";
 
 interface WebServerLike {
   register(route: WebRoute): () => void;
@@ -55,6 +56,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     },
   });
 
+  await installPhoneRules(ctx);
   await service.start();
   ctx.provide("paRemote", service);
   const signals = createMobileSense(() => ctx.get("paSense") as MobileSenseGateway | undefined);
