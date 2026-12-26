@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest},
+    tungstenite::{Message, client::IntoClientRequest, handshake::client::Request},
 };
 type Packet = (u8, Vec<u8>);
 pub struct Pipe {
@@ -279,16 +279,20 @@ pub async fn socket<T: AsyncRead + AsyncWrite + Unpin>(
 pub fn ws_url(url: &str) -> String {
     url.replacen("http", "ws", 1)
 }
-pub async fn dial(
-    url: &str,
-    token: &str,
-    pin: &str,
-) -> Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+pub fn ws_request(url: &str, token: &str) -> Result<Request> {
     let mut req = ws_url(url).into_client_request()?;
     if !token.is_empty() {
         req.headers_mut()
             .insert("authorization", format!("Bearer {token}").parse()?);
     }
+    Ok(req)
+}
+pub async fn dial(
+    url: &str,
+    token: &str,
+    pin: &str,
+) -> Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+    let req = ws_request(url, token)?;
     let tls = if pin.is_empty() {
         None
     } else {
